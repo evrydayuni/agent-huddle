@@ -9,6 +9,10 @@ and lets you answer their permission prompts and questions without hunting for t
 - **Allow / Deny from the widget.** The card shows the full command, or the file edit as a red/green diff, plus Claude Code's own "always allow" options.
 - **Answer Claude's multiple-choice questions** right in the widget (single and multi-select).
 - **Whoever needs you jumps to the top**, with a sound (mute button in the header).
+- **Project tag** on every card: the folder the chat is working in.
+- **Finished chats** play their own sound and stay outlined until you open or jump to them.
+- **Progress bar** follows the chat's task list (desktop app plan, TodoWrite or TaskCreate).
+- **Subagents** are listed with their model and task; a chat isn't "done" while background ones still run.
 - **↗ jumps to the session** (VS Code tab, Terminal, iTerm, the Claude desktop app). **×** closes it in VS Code.
 - **Click a bot** to see what it's doing live: commands, file edits, searches.
 

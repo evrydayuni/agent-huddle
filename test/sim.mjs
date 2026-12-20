@@ -323,6 +323,95 @@ S["session lifecycle"] = async () => {
   check("session lifecycle", "resumed after SessionEnd → active again", a && !a.ended);
 };
 
+S["project, finish, plan, helpers"] = async () => {
+  const S_ = "project, finish, plan, helpers";
+  const s = sid("feat");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "huddle-tx-"));
+  const tx = path.join(dir, "s.jsonl");
+  fs.writeFileSync(tx, "");
+  const meta = (id, m) => fs.writeFileSync(path.join(dir, "s", "subagents", `agent-${id}.meta.json`), JSON.stringify(m));
+  fs.mkdirSync(path.join(dir, "s", "subagents"), { recursive: true });
+  const more = { transcript_path: tx, cwd: "/tmp/slate-edge/.claude/worktrees/feature-x" };
+  const go = (ev, extra = {}) => fire(s, ev, { ...more, ...extra });
+  const toolRow = (name, input) => fs.appendFileSync(tx, JSON.stringify({ type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", id: `t${++n}`, name, input }] } }) + "\n");
+  const stepIs = async (want) => until(async () => (await agent(s))?.step === want);
+
+  await go("UserPromptSubmit", { prompt: "build the thing" });
+  let a = await agent(s);
+  check(S_, "project tag is the repository, not the worktree", a?.project === "slate-edge", a?.project);
+  check(S_, "working chat is not marked finished", a?.finished === false);
+
+  toolRow("mcp__ccd_turn__update_plan", { items: [{ content: "one", status: "in_progress" }, { content: "two", status: "pending" }, { content: "three", status: "pending" }] });
+  check(S_, "plan → 0/3 on the first step", await stepIs("0/3 one"), (await agent(s))?.step);
+  toolRow("mcp__ccd_turn__update_plan", { advance: "true" });
+  check(S_, "advance → 1/3", await stepIs("1/3 two"), (await agent(s))?.step);
+  toolRow("mcp__ccd_turn__update_plan", { done: ["2"], start: "3" });
+  check(S_, "done + start (as strings) → 2/3", await stepIs("2/3 three"), (await agent(s))?.step);
+  toolRow("mcp__ccd_turn__wrap_up", { recap: "x" });
+  check(S_, "wrap-up → all done", await stepIs("3/3 Done"), (await agent(s))?.step);
+  toolRow("TodoWrite", { todos: [{ content: "a", status: "completed" }, { content: "b", status: "in_progress" }] });
+  check(S_, "TodoWrite → 1/2", await stepIs("1/2 b"), (await agent(s))?.step);
+
+  meta("h1", { agentType: "model-orchestrator:sonnet-worker", description: "Research sites", model: "claude-sonnet-5-5", requestShape: "background" });
+  meta("h2", { agentType: "web-fetch", description: "Read pricing", model: "claude-haiku-5-5", requestShape: "foreground" });
+  await go("SubagentStart", { agent_id: "h1", agent_type: "model-orchestrator:sonnet-worker" });
+  await go("SubagentStart", { agent_id: "h2", agent_type: "web-fetch" });
+  await go("SubagentStart", { agent_id: "h3", agent_type: "model-orchestrator:opus-auditor" });
+  a = await agent(s);
+  check(S_, "helpers show model and task", a?.helperList?.[0] === "Sonnet Research sites" && a?.helperList?.[1] === "Haiku Read pricing", JSON.stringify(a?.helperList));
+  meta("h3", { agentType: "model-orchestrator:opus-auditor", description: "Audit it", model: "claude-opus-5-5", requestShape: "background" });
+  check(S_, "details filled in when the file appears later", await until(async () => (await agent(s))?.helperList?.[2] === "Opus Audit it"));
+  await snap("08-new-features");
+  await go("SubagentStop", { agent_id: "h2" });
+  await go("SubagentStop", { agent_id: "unknown" });
+  check(S_, "stop removes that helper only", (await agent(s))?.helpers === 2);
+
+  await go("Stop");
+  a = await agent(s);
+  check(S_, "turn ends with background helpers → not finished yet", a?.helpers === 2 && !a?.finished && a?.mood === "working", `${a?.mood} ${a?.detail}`);
+  await go("SubagentStop", { agent_id: "h1" });
+  await go("SubagentStop", { agent_id: "h3" });
+  await go("Stop");
+  a = await agent(s);
+  check(S_, "finished chat is highlighted", a?.finished === true && a?.mood === "idle");
+  await snap("09-finished");
+  await go("UserPromptSubmit", { prompt: "next" });
+  check(S_, "new prompt clears the highlight", (await agent(s))?.finished === false);
+  // background helpers that end with no second Stop: the card must still finish
+  meta("h4", { description: "Long job", model: "claude-haiku-5-5", requestShape: "background" });
+  meta("h5", { description: "Other job", model: "claude-haiku-5-5", requestShape: "background" });
+  await go("SubagentStart", { agent_id: "h4" });
+  await go("SubagentStart", { agent_id: "h5" });
+  await go("Stop");
+  await go("SubagentStop", { agent_id: "h4" });
+  a = await agent(s);
+  check(S_, "waiting count follows the list", a?.detail === "waiting on 1 helper", a?.detail);
+  meta("h5", { description: "Other job", model: "claude-haiku-5-5", requestShape: "background", finished: true });
+  check(S_, "meta says finished, no second Stop → done and highlighted",
+    await until(async () => { const x = await agent(s); return x?.mood === "idle" && x.finished && x.helpers === 0; }, 3000));
+  await go("UserPromptSubmit", { prompt: "more" });
+  await go("SubagentStart", { agent_id: "h4" });
+  await go("Stop");
+  await go("SubagentStop", { agent_id: "h4" });
+  a = await agent(s);
+  check(S_, "last SubagentStop, no second Stop → done", a?.mood === "idle" && a?.finished, `${a?.mood} ${a?.detail}`);
+  await go("UserPromptSubmit", { prompt: "tools" });
+  await go("SubagentStart", { agent_id: "h4" });
+  await go("Stop");
+  await go("PreToolUse", { agent_id: "h4", tool_name: "Read", tool_input: { file_path: "/x" } });
+  await go("SubagentStop", { agent_id: "h4" });
+  a = await agent(s);
+  check(S_, "a background helper's own tool calls don't stick the card", a?.mood === "idle" && a?.finished, `${a?.mood} ${a?.detail}`);
+  await go("UserPromptSubmit", { prompt: "again" });
+  await go("SubagentStart", { agent_id: "h5" });
+  await go("Stop");
+  a = await agent(s);
+  check(S_, "helper already finished at Stop → done at once", a?.mood === "idle" && a?.helpers === 0, `${a?.mood} ${a?.detail}`);
+  await go("SessionEnd", { reason: "other" });
+  fs.rmSync(dir, { recursive: true, force: true });
+};
+
 S["load"] = async () => {
   // 50 agents × a burst of normal events: how long does each hook take, does the widget keep up?
   const ids = Array.from({ length: 50 }, () => sid("load"));

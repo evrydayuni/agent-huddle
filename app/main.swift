@@ -90,6 +90,28 @@ func questionsIn(_ input: [String: Any]) -> [Question] {
     }
 }
 
+/// A subagent the session started. Model and task come from the small file Claude Code writes beside the transcript.
+struct Helper: Identifiable {
+    let id: String
+    var type = ""
+    var task = ""
+    var model = ""
+    var background = false
+    var title: String { task.isEmpty ? (type.split(separator: ":").last.map(String.init) ?? "helper") : task }
+    var modelName: String { ["haiku", "sonnet", "opus", "fable"].first { model.contains($0) }?.capitalized ?? "" }
+}
+
+/// One line of the session's own task list (desktop app plan, TodoWrite or TaskCreate).
+struct PlanItem { var text: String; var status: String }
+
+/// "slate-edge" for a chat in that folder; a worktree counts as its repository.
+func projectName(_ cwd: String) -> String {
+    if cwd.isEmpty { return "" }
+    var p = cwd
+    if let r = p.range(of: "/.claude/worktrees/") { p = String(p[..<r.lowerBound]) }
+    return p == NSHomeDirectory() ? "~" : URL(fileURLWithPath: p).lastPathComponent
+}
+
 struct Agent: Identifiable {
     let id: String  // Claude session_id
     var name = "Claude"
@@ -113,7 +135,12 @@ struct Agent: Identifiable {
         guard otherApp, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId) else { return "VS Code" }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
-    var helpers = 0
+    var helperList: [Helper] = []
+    var helpers: Int { helperList.count }
+    var waiting = false  // turn over, background helpers still running
+    var finished = false  // finished a turn you haven't looked at yet
+    var plan: [PlanItem] = []
+    var project: String { projectName(cwd) }
     var asks: [Ask] = []
     var endedAt: Date?
     var lastSeen = Date()
@@ -210,16 +237,20 @@ final class Store: ObservableObject {
             a.detail = "ready"
         case "UserPromptSubmit":
             a.seen = true
+            a.waiting = false
+            a.finished = false
             settle(&a, a.asks.map(\.id))
             if !a.named, let p = e["prompt"] as? String {
                 a.named = true
                 if let n = skillName(p) { a.name = n; a.titleRank = 3 } else if a.titleRank == 0 { a.name = nameFor(p) }
             }
-            if let s = a.step, s.n >= s.total { a.step = nil }  // finished job's bar → cleared by the new request
+            if let s = a.step, s.n >= s.total { a.step = nil; a.plan = [] }  // finished job's bar → cleared by the new request
             a.mood = .working
             a.detail = "thinking…"
         case "PreToolUse":
             a.seen = true
+            // a helper's own tool calls carry agent_id: the main chat is still waiting on it
+            if e["agent_id"] == nil { a.waiting = false; a.finished = false }
             if a.asks.isEmpty { a.mood = .working }
             a.detail = describe(e)
         case "PostToolUse", "PostToolUseFailure":
@@ -228,11 +259,18 @@ final class Store: ObservableObject {
             settle(&a, a.asks.filter { $0.key == key }.map(\.id))
             if a.asks.isEmpty && a.mood != .working { a.mood = .working }
         case "SubagentStart":
-            a.helpers += 1
+            var h = Helper(id: e["agent_id"] as? String ?? UUID().uuidString, type: e["agent_type"] as? String ?? "")
+            readMeta(&h, transcript: a.transcript)
+            a.helperList.removeAll { $0.id == h.id }
+            a.helperList.append(h)
         case "SubagentStop":
-            a.helpers = max(0, a.helpers - 1)
+            if let id = e["agent_id"] as? String { a.helperList.removeAll { $0.id == id } }
+            else if !a.helperList.isEmpty { a.helperList.removeLast() }
+            helpersChanged(&a)
         case "PermissionRequest":
             a.seen = true
+            // a helper's own tool calls carry agent_id: the main chat is still waiting on it
+            if e["agent_id"] == nil { a.waiting = false; a.finished = false }
             let id = UUID().uuidString
             held[id] = conn
             let input = e["tool_input"] as? [String: Any] ?? [:]
@@ -256,13 +294,22 @@ final class Store: ObservableObject {
                 a.detail = "has a question for you in \(a.appName)"
             }
         case "Stop":
-            a.helpers = 0
+            // background helpers keep running after the turn ends; the session isn't done until they are
+            var over: Set<String> = []
+            for k in a.helperList.indices where !readMeta(&a.helperList[k], transcript: a.transcript) { over.insert(a.helperList[k].id) }
+            a.helperList.removeAll { !$0.background || over.contains($0.id) }
             settle(&a, a.asks.map(\.id))
-            if a.asks.isEmpty {
-                a.mood = .idle
-                a.detail = "done · waiting for you"
+            if !a.helperList.isEmpty && a.asks.isEmpty {
+                a.mood = .working
+                a.waiting = true
+                a.detail = waitingText(a.helpers)
+            } else if a.asks.isEmpty {
+                if before != .idle { finish(&a) } else { a.mood = .idle; a.detail = "done · waiting for you" }
             }
         case "SessionEnd":
+            a.helperList = []
+            a.waiting = false
+            a.finished = false
             settle(&a, a.asks.map(\.id))
             a.mood = .done
             a.detail = "session closed"
@@ -279,6 +326,45 @@ final class Store: ObservableObject {
 
     /// decision: "allow" / "deny", or nil to hand the question back to VS Code.
     /// always: one of the ask's suggestions, sent back as updatedPermissions ("Yes, and don't ask again").
+    func waitingText(_ n: Int) -> String { "waiting on \(n) helper\(n == 1 ? "" : "s")" }
+
+    private func finish(_ a: inout Agent) {
+        a.waiting = false
+        a.mood = .idle
+        a.detail = "done · waiting for you"
+        if a.seen {
+            a.finished = true
+            if !muted && !testMode { NSSound(named: "Hero")?.play() }
+        }
+    }
+
+    /// A helper left while the turn was already over: update the count, or finish when it was the last one.
+    func helpersChanged(_ a: inout Agent) {
+        guard a.waiting, a.asks.isEmpty else { return }
+        if a.helperList.isEmpty { finish(&a) } else { a.detail = waitingText(a.helpers) }
+    }
+
+    /// You opened or jumped to this chat: drop its "finished" highlight.
+    func markSeen(_ id: String) {
+        if let i = agents.firstIndex(where: { $0.id == id }), agents[i].finished { agents[i].finished = false }
+    }
+
+    /// Fills a helper's task and model from <transcript>/subagents/agent-<id>.meta.json, once it exists.
+    /// Returns false if the helper is marked finished there.
+    @discardableResult
+    func readMeta(_ h: inout Helper, transcript: String?) -> Bool {
+        guard let t = transcript, t.hasSuffix(".jsonl"),
+              h.id.range(of: #"^[0-9A-Za-z_-]+$"#, options: .regularExpression) != nil else { return true }
+        let path = String(t.dropLast(6)) + "/subagents/agent-" + h.id + ".meta.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let m = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
+        h.task = m["description"] as? String ?? h.task
+        h.model = m["model"] as? String ?? h.model
+        h.type = m["agentType"] as? String ?? h.type
+        h.background = m["requestShape"] as? String == "background"
+        return m["finished"] as? Bool != true
+    }
+
     func answer(_ askId: String, _ decision: String?, always: [String: Any]? = nil) {
         if let c = held.removeValue(forKey: askId) {
             var body: [String: Any] = [:]
@@ -333,6 +419,7 @@ final class Store: ObservableObject {
     }
 
     func focus(_ a: Agent) {
+        markSeen(a.id)
         if a.desktop { bringAppForward("com.anthropic.claudefordesktop"); return }
         if a.otherApp { bringAppForward(a.appId); return }
         // Chat-panel tabs: the helper extension opens the session by id through the Claude extension's
@@ -446,6 +533,9 @@ extension Store {
         let list: [[String: Any]] = agents.map { a in
             ["id": a.id, "name": a.name, "seen": a.seen, "mood": "\(a.mood)", "detail": a.detail, "helpers": a.helpers,
              "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid,
+             "project": a.project, "finished": a.finished,
+             "step": a.step.map { "\($0.n)/\($0.total) \($0.label)" } ?? "",
+             "helperList": a.helperList.map { "\($0.modelName) \($0.title)" },
              "asks": a.asks.map { ["text": $0.text, "full": ([$0.text] + $0.code.map(\.text)).joined(separator: "\n"), "questions": $0.questions.count, "suggestions": $0.suggestions.map { suggestionLabel($0, cwd: a.cwd) }] }]
         }
         let data = (try? JSONSerialization.data(withJSONObject: ["agents": list, "held": held.count, "order": shown.map(\.id)])) ?? Data()
@@ -460,6 +550,21 @@ let stepPattern = try! NSRegularExpression(pattern: #"(?m)^[ \t>*_]*[▰▱]{2,}
 extension Store {
     /// Every second: read whatever each agent's transcript gained since last time.
     func pollTranscripts() {
+        for i in agents.indices where !agents[i].helperList.isEmpty {
+            var list = agents[i].helperList
+            let path = agents[i].transcript
+            let waiting = list.indices.filter { list[$0].model.isEmpty || list[$0].background }
+            if waiting.isEmpty { continue }
+            var gone: Set<String> = []
+            for k in waiting where !readMeta(&list[k], transcript: path) { gone.insert(list[k].id) }
+            list.removeAll { gone.contains($0.id) }
+            if list.map({ $0.task + $0.model }) != agents[i].helperList.map({ $0.task + $0.model }) {
+                var a = agents[i]
+                a.helperList = list
+                helpersChanged(&a)
+                agents[i] = a
+            }
+        }
         for i in agents.indices {
             guard let path = agents[i].transcript, agents[i].endedAt == nil || openId == agents[i].id,
                   let fh = FileHandle(forReadingAtPath: path) else { continue }
@@ -502,6 +607,7 @@ extension Store {
         // (a "go" or an answer mid-job carries on the same job).
         if row["type"] as? String == "user", isPrompt(row, msg["content"]), let s = a.step, s.n >= s.total {
             a.step = nil
+            a.plan = []
             return true
         }
         guard let parts = msg["content"] as? [[String: Any]] else { return false }
@@ -521,6 +627,8 @@ extension Store {
                     changed = true
                 }
             case "tool_use":
+                if row["type"] as? String == "assistant",
+                   applyPlan(part["name"] as? String ?? "", part["input"] as? [String: Any] ?? [:], to: &a) { changed = true }
                 let id = part["id"] as? String ?? UUID().uuidString
                 useKeys[id] = toolKey(part["name"] as? String ?? "", part["input"])  // removed again by its result
                 if useKeys.count > 400 { useKeys.removeAll() }
@@ -542,6 +650,46 @@ extension Store {
         }
         return changed
     }
+}
+
+/// Keeps the progress bar in step with the session's task list. Numbers and flags can arrive as strings.
+func applyPlan(_ tool: String, _ input: [String: Any], to a: inout Agent) -> Bool {
+    func int(_ v: Any?) -> Int? { (v as? Int) ?? (v as? String).flatMap { Int($0) } }
+    func items(_ v: Any?, _ key: String) -> [PlanItem]? {
+        (v as? [[String: Any]])?.map { PlanItem(text: $0[key] as? String ?? "", status: $0["status"] as? String ?? "pending") }
+    }
+    func set(_ n: Int?, _ status: String) {
+        if let n, a.plan.indices.contains(n - 1) { a.plan[n - 1].status = status }
+    }
+    switch tool {
+    case "mcp__ccd_turn__update_plan":
+        if let new = items(input["items"], "content") { a.plan = new }
+        else if input["advance"] as? Bool == true || input["advance"] as? String == "true" {
+            if let k = a.plan.firstIndex(where: { $0.status == "in_progress" }) { a.plan[k].status = "completed" }
+            if let k = a.plan.firstIndex(where: { $0.status == "pending" }) { a.plan[k].status = "in_progress" }
+        } else {
+            for n in input["done"] as? [Any] ?? [] { set(int(n), "completed") }
+            set(int(input["start"]), "in_progress")
+        }
+    case "mcp__ccd_turn__wrap_up":
+        for k in a.plan.indices { a.plan[k].status = "completed" }
+    case "TodoWrite":
+        guard let new = items(input["todos"], "content") else { return false }
+        a.plan = new
+    case "TaskCreate":
+        a.plan.append(PlanItem(text: input["subject"] as? String ?? "task", status: "pending"))
+    case "TaskUpdate":
+        guard let status = input["status"] as? String else { return false }
+        set(int(input["taskId"]), status)
+    default:
+        return false
+    }
+    let live = a.plan.filter { $0.status != "deleted" }
+    if live.isEmpty { return false }
+    let done = live.filter { $0.status == "completed" }.count
+    let now = live.first { $0.status == "in_progress" } ?? live.first { $0.status == "pending" }
+    a.step = Step(n: done, total: live.count, label: now?.text ?? "Done")
+    return true
 }
 
 /// A user row you typed (not a tool result, skill text, task notification or compaction summary).
@@ -947,6 +1095,36 @@ struct Pill: View {
     }
 }
 
+struct ProjectTag: View {
+    let name: String
+    var body: some View {
+        Text(name).font(.system(size: 9, weight: .medium)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+            .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Color.white.opacity(0.1)))
+    }
+}
+
+struct HelperList: View {
+    let helpers: [Helper]
+    let color: Color
+    var max = 4
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(helpers.prefix(max)) { h in
+                HStack(spacing: 4) {
+                    Circle().fill(color).frame(width: 4, height: 4)
+                    if !h.modelName.isEmpty {
+                        Text(h.modelName).font(.system(size: 9.5, weight: .bold)).foregroundColor(color)
+                    }
+                    Text(h.title).font(.system(size: 10)).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+                }
+            }
+            if helpers.count > max {
+                Text("+\(helpers.count - max) more").font(.system(size: 9.5)).foregroundColor(.white.opacity(0.45))
+            }
+        }
+    }
+}
+
 struct Row: View {
     let a: Agent
     @ObservedObject var store: Store
@@ -964,8 +1142,10 @@ struct Row: View {
                                 .padding(.horizontal, 4).padding(.vertical, 1).background(Capsule().fill(a.color))
                         }
                     }
-                    Text(a.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.6)).lineLimit(2)
+                    if !a.project.isEmpty { ProjectTag(name: a.project) }
+                    Text(a.detail).font(.system(size: 11)).foregroundColor(a.finished ? lime : .white.opacity(0.6)).lineLimit(2)
                     if let s = a.step { StepBar(step: s, color: a.color).padding(.top, 3) }
+                    if !a.helperList.isEmpty { HelperList(helpers: a.helperList, color: a.color).padding(.top, 2) }
                 }
                 Spacer(minLength: 0)
                 VStack(spacing: 2) {
@@ -986,7 +1166,7 @@ struct Row: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { store.pickedAction = nil; store.openId = a.id }
+            .onTapGesture { store.markSeen(a.id); store.pickedAction = nil; store.openId = a.id }
             .help("Click to watch this agent live")
             if let ask = a.asks.first, !ask.questions.isEmpty {
                 QuestionCard(ask: ask, store: store, more: a.asks.count - 1, appName: a.appName) { store.answer(ask.id, nil); store.focus(a) }
@@ -1009,6 +1189,7 @@ struct Row: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 11).fill(Color.white.opacity(a.mood == .needsYou ? 0.08 : 0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(lime.opacity(a.finished ? 0.8 : 0), lineWidth: 1.5))
     }
 }
 
@@ -1210,8 +1391,10 @@ struct Detail: View {
         VStack(alignment: .leading, spacing: 6) {
             Blob(mood: a.mood, color: a.color, seed: a.seed, size: 76).padding(.leading, -4)
             Text(a.name).font(.system(size: 14, weight: .bold)).foregroundColor(.white).lineLimit(2)
+            if !a.project.isEmpty { ProjectTag(name: a.project) }
             Text(a.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.55)).lineLimit(2)
             if let s = a.step { StepBar(step: s, color: a.color) }
+            if !a.helperList.isEmpty { HelperList(helpers: a.helperList, color: a.color, max: 3) }
             if let ask = a.asks.first, !ask.questions.isEmpty {
                 Pill(title: "Answer question", filled: true) { store.openId = nil }
             } else if let ask = a.asks.first {
@@ -1225,7 +1408,7 @@ struct Detail: View {
                 }
             }
             Divider().background(Color.white.opacity(0.1)).padding(.vertical, 2)
-            ForEach(a.actions.suffix(6).reversed()) { act in
+            ForEach(a.actions.suffix(a.helperList.isEmpty ? 6 : 3).reversed()) { act in
                 Button { store.pickedAction = act.id } label: {
                     HStack(spacing: 7) {
                         StateIcon(state: act.state)
@@ -1364,7 +1547,7 @@ struct Root: View {
                 ForEach(store.shown) { a in  // switch agents without going back
                     Blob(mood: a.mood, color: a.color, seed: a.seed, size: 24)
                         .opacity(a.id == store.openId ? 1 : 0.55)
-                        .onTapGesture { store.pickedAction = nil; store.openId = a.id }
+                        .onTapGesture { store.markSeen(a.id); store.pickedAction = nil; store.openId = a.id }
                 }
             } else {
                 Circle().fill(lime).frame(width: 6, height: 6)
@@ -1432,7 +1615,8 @@ struct Root: View {
             }
             ForEach(store.shown) { a in
                 Blob(mood: a.mood, color: a.color, seed: a.seed, size: 30)
-                    .onTapGesture { store.pickedAction = nil; store.openId = a.id; store.collapsed = false }
+                    .overlay(Circle().fill(lime).frame(width: 7, height: 7).opacity(a.finished ? 1 : 0), alignment: .topTrailing)
+                    .onTapGesture { store.markSeen(a.id); store.pickedAction = nil; store.openId = a.id; store.collapsed = false }
             }
             if store.needsYouCount > 0 {
                 Text("\(store.needsYouCount)").font(.system(size: 10, weight: .heavy)).foregroundColor(.black)
