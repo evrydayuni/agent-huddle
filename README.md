@@ -13,7 +13,7 @@ and lets you answer their permission prompts and questions without hunting for t
 - **Finished chats** play their own sound and stay outlined until you open or jump to them.
 - **Progress bar** follows the chat's task list (desktop app plan, TodoWrite or TaskCreate).
 - **Subagents** are listed with their model and task; a chat isn't "done" while background ones still run.
-- **↗ jumps to the session** (VS Code tab, Terminal, iTerm, the Claude desktop app). **×** closes it in VS Code.
+- **↗ jumps to the session** (VS Code tab, Terminal, iTerm, the Claude desktop app, where it opens that chat). **×** closes it in VS Code.
 - **Click a bot** to see what it's doing live: commands, file edits, searches.
 
 Nothing leaves your Mac: the widget only listens on `127.0.0.1`.

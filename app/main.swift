@@ -420,7 +420,7 @@ final class Store: ObservableObject {
 
     func focus(_ a: Agent) {
         markSeen(a.id)
-        if a.desktop { bringAppForward("com.anthropic.claudefordesktop"); return }
+        if a.desktop { openDesktopChat(a.id); return }
         if a.otherApp { bringAppForward(a.appId); return }
         // Chat-panel tabs: the helper extension opens the session by id through the Claude extension's
         // own command (reveals its tab, or reopens it), so VS Code never asks "allow extension to open URI?".
@@ -431,6 +431,37 @@ final class Store: ObservableObject {
         }
         if a.claudePid > 0 { writeCommand("focus", a) }
         bringVSCodeForward()
+    }
+
+    /// The desktop app's own link to one chat. It names chats by its "local_…" id, which its session files
+    /// pair with the session id the hooks report. Undocumented, so anything unexpected gives nil.
+    func desktopLink(_ sid: String) -> URL? {
+        let fm = FileManager.default
+        var root = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+        if testMode, let dir = ProcessInfo.processInfo.environment["AGENT_HUDDLE_DESKTOP_SESSIONS"] { root = URL(fileURLWithPath: dir) }
+        var best: (id: String, at: Date)?
+        guard let files = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+        for case let f as URL in files where f.lastPathComponent.hasPrefix("local_") && f.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: f),
+                  let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  j["cliSessionId"] as? String == sid, let id = j["sessionId"] as? String,
+                  id.range(of: #"^local_[A-Za-z0-9-]{1,64}$"#, options: .regularExpression) != nil else { continue }
+            let at = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if best == nil || at > best!.at { best = (id, at) }
+        }
+        return best.flatMap { URL(string: "claude://code/continue?session=" + $0.id) }
+    }
+
+    /// ↗ on a desktop chat: open that chat; if it can't be worked out, just bring the app forward.
+    private func openDesktopChat(_ sid: String) {
+        let bundle = "com.anthropic.claudefordesktop"
+        guard let link = desktopLink(sid), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
+            bringAppForward(bundle)
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.open([link], withApplicationAt: app, configuration: cfg)
     }
 
     /// × on a row: closes the session's tab in VS Code (terminal tab by pid, chat tab by its title, via the
@@ -517,6 +548,7 @@ extension Store {
     /// {session_id, index (which ask, default 0), decision "allow"/"deny"/"vscode", always (suggestion index),
     ///  answers {question: label}}.
     func testCommand(_ cmd: String, _ body: [String: Any]) -> String {
+        if cmd == "link" { return desktopLink(body["session_id"] as? String ?? "")?.absoluteString ?? "" }
         if cmd == "answer" {
             guard let sid = body["session_id"] as? String, let a = agents.first(where: { $0.id == sid }) else { return #"{"ok":false,"why":"no agent"}"# }
             let n = body["index"] as? Int ?? 0
@@ -925,7 +957,7 @@ final class Server {
     private func respond(_ c: NWConnection, _ head: String, _ body: Data) {
         let lower = head.lowercased()
         if testMode, lower.hasPrefix("post /test/"), lower.contains("authorization: bearer \(token.lowercased())") {
-            Server.reply(c, store.testCommand(lower.hasPrefix("post /test/answer ") ? "answer" : "state",
+            Server.reply(c, store.testCommand(lower.hasPrefix("post /test/answer ") ? "answer" : lower.hasPrefix("post /test/link ") ? "link" : "state",
                                               (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]))
             return
         }

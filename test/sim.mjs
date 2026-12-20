@@ -21,7 +21,8 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "huddle-test-"));
 const OUT = path.join(HERE, "results");
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
-const ENV = { ...process.env, AGENT_HUDDLE_HOME: HOME, AGENT_HUDDLE_TEST: "1" };
+const DESKTOP = path.join(HOME, "desktop-sessions");
+const ENV = { ...process.env, AGENT_HUDDLE_HOME: HOME, AGENT_HUDDLE_TEST: "1", AGENT_HUDDLE_DESKTOP_SESSIONS: DESKTOP };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- widget ----------
@@ -410,6 +411,19 @@ S["project, finish, plan, helpers"] = async () => {
   check(S_, "helper already finished at Stop → done at once", a?.mood === "idle" && a?.helpers === 0, `${a?.mood} ${a?.detail}`);
   await go("SessionEnd", { reason: "other" });
   fs.rmSync(dir, { recursive: true, force: true });
+};
+
+S["desktop jump link"] = async () => {
+  const dir = path.join(DESKTOP, "account", "org");
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (name, v) => fs.writeFileSync(path.join(dir, name), typeof v === "string" ? v : JSON.stringify(v));
+  put("local_aaa.json", { sessionId: "local_aaa-111", cliSessionId: "cli-1" });
+  put("local_bad.json", { sessionId: "local_x&window=new", cliSessionId: "cli-2" });
+  put("local_junk.json", "not json");
+  const link = async (id) => (await api("/test/link", { session_id: id })).body;
+  check("desktop jump link", "chat found → link to that chat", await link("cli-1") === "claude://code/continue?session=local_aaa-111", await link("cli-1"));
+  check("desktop jump link", "unknown chat → no link (app just comes forward)", await link("nope") === "");
+  check("desktop jump link", "odd id is refused", await link("cli-2") === "");
 };
 
 S["load"] = async () => {
