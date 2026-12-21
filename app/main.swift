@@ -107,7 +107,9 @@ struct PlanItem { var text: String; var status: String }
 /// "slate-edge" for a chat in that folder; a worktree counts as its repository.
 func projectName(_ cwd: String) -> String {
     // the ChatGPT app keeps project-less chats in a hidden folder of its own: nothing worth showing
+    // ...and generated ones named after the chat's topic (~/Documents/Codex/2026-12-20/create-a-file…)
     if cwd.isEmpty || cwd == "/" || cwd.contains("/.chatgpt-projects/") { return "" }
+    if cwd.range(of: #"/Codex/\d{4}-\d{2}-\d{2}/"#, options: .regularExpression) != nil { return "" }
     var p = cwd
     if let r = p.range(of: "/.claude/worktrees/") { p = String(p[..<r.lowerBound]) }
     return p == NSHomeDirectory() ? "~" : URL(fileURLWithPath: p).lastPathComponent
@@ -1240,11 +1242,9 @@ struct Row: View {
                                 .padding(.horizontal, 4).padding(.vertical, 1).background(Capsule().fill(a.color))
                         }
                     }
-                    if a.codex || !a.project.isEmpty {
-                        HStack(spacing: 4) {
-                            if a.codex { ProjectTag(name: "Codex") }
-                            if !a.project.isEmpty { ProjectTag(name: a.project) }
-                        }
+                    HStack(spacing: 4) {  // which assistant it is, then the folder
+                        ProjectTag(name: a.codex ? "Codex" : "Claude")
+                        if !a.project.isEmpty { ProjectTag(name: a.project) }
                     }
                     Text(a.detail).font(.system(size: 11)).foregroundColor(a.finished ? lime : .white.opacity(0.6)).lineLimit(2)
                     if let s = a.step { StepBar(step: s, color: a.color).padding(.top, 3) }

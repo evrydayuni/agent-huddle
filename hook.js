@@ -94,8 +94,9 @@ function codexEvent(data) {
   if (!data.transcript_path && event !== "SessionEnd") return null;
   const out = { ...data, app: "codex" };
   if (event === "UserPromptSubmit" && typeof data.prompt === "string") {
-    // the app wraps what you typed in "# Files mentioned…" blocks; your own words come after this marker
-    const m = data.prompt.split("## My request for Codex:");
+    // the app wraps what you typed in "# Files mentioned…" blocks; your own words come after a heading
+    // like "## My request:" (or "## My request for Codex:")
+    const m = data.prompt.split(/^## My request[^\n]*:[ \t]*$/m);
     if (m.length > 1) out.prompt = m[m.length - 1].trim();
   }
   if (event === "SubagentStart") {
