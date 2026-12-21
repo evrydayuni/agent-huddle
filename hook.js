@@ -86,6 +86,22 @@ function codexMeta(file) {
   } catch { return {}; }
 }
 
+// Who reviews this chat's approvals, from its latest turn settings. "auto_review" = handing a request back
+// never asks you: Codex's own reviewer decides.
+function codexReviewer(file) {
+  try {
+    const lines = tailOf(file, 8 * 1024 * 1024).split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"turn_context"')) continue;
+      try {
+        const row = JSON.parse(lines[i]);
+        if (row.type === "turn_context") return row.payload?.approvals_reviewer || "";
+      } catch {}
+    }
+  } catch {}
+  return "";
+}
+
 // Codex → the shape the widget already understands. Returns null for events to drop.
 function codexEvent(data) {
   const event = data.hook_event_name;
@@ -99,6 +115,7 @@ function codexEvent(data) {
     const m = data.prompt.split(/^## My request[^\n]*:[ \t]*$/m);
     if (m.length > 1) out.prompt = m[m.length - 1].trim();
   }
+  if (event === "PermissionRequest") out.auto_review = codexReviewer(data.transcript_path) === "auto_review";
   if (event === "SubagentStart") {
     const spawn = (codexMeta(data.transcript_path).source || {}).subagent?.thread_spawn || {};
     out.agent_task = String(spawn.agent_path || "").split("/").pop().replace(/_/g, " ");

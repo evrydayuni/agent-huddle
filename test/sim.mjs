@@ -522,6 +522,21 @@ S["codex chats"] = async () => {
   await click(id, { decision: "vscode" });
   r = await p3.done;
   check(C, "'In ChatGPT app' → no answer, Codex asks itself", r.out === "" && r.code === 0, r.out);
+  // an auto-review chat: the hand-back button says who will really decide
+  fs.appendFileSync(rollout, JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review" } }) + "\n");
+  const p4 = cx("PermissionRequest", { tool_name: "Bash", tool_input: { command: "rm y" } });
+  a = await waitAsks(id, 1);
+  check(C, "auto-review chat → button reads 'Let Codex decide'", a?.asks[0].handBack === "Let Codex decide", a?.asks?.[0]?.handBack);
+  await click(id, { decision: "vscode" });
+  r = await p4.done;
+  check(C, "'Let Codex decide' → no answer from the widget", r.out === "" && r.code === 0, r.out);
+  // switched back to asking you: the latest turn's setting wins
+  fs.appendFileSync(rollout, JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "user" } }) + "\n");
+  const p5 = cx("PermissionRequest", { tool_name: "Bash", tool_input: { command: "rm z" } });
+  a = await waitAsks(id, 1);
+  check(C, "ask-me chat keeps 'In ChatGPT app'", a?.asks[0].handBack === "In ChatGPT app", a?.asks?.[0]?.handBack);
+  await click(id, { decision: "vscode" });
+  await p5.done;
   await go("Interrupt", {});
   a = await agent(id);
   check(C, "Interrupt → back to idle", a?.mood === "idle" && a.detail.startsWith("interrupted"), `${a?.mood} ${a?.detail}`);

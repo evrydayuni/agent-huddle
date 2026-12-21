@@ -34,6 +34,8 @@ struct Ask: Identifiable {
     var input: [String: Any] = [:]  // original tool input, echoed back with the answers
     var key = ""                    // toolKey(name, input): matches the tool's result when it's answered in VS Code
     var suggestions: [[String: Any]] = []  // Claude Code's "Yes, and don't ask again" options (permission_suggestions)
+    var autoReview = false          // Codex auto-review chat: handing it back lets Codex decide, not you
+    func handBack(_ appName: String) -> String { autoReview ? "Let Codex decide" : "In " + appName }
 }
 
 /// Button text for one "don't ask again" suggestion, e.g. "Always · Bash(npm test:*)".
@@ -305,7 +307,8 @@ final class Store: ObservableObject {
                 s["type"] as? String != "addRules" || (s["behavior"] as? String ?? "allow") == "allow"
             }
             a.asks.append(Ask(id: id, text: askText(e), code: askCode(e), questions: qs, input: input,
-                              key: toolKey(e["tool_name"] as? String ?? "", input), suggestions: sugg))
+                              key: toolKey(e["tool_name"] as? String ?? "", input), suggestions: sugg,
+                              autoReview: e["auto_review"] as? Bool ?? false))
             a.mood = .needsYou
             a.detail = qs.isEmpty ? "wants permission" : "has a question for you"
             holdId = id
@@ -398,6 +401,7 @@ final class Store: ObservableObject {
     }
 
     func answer(_ askId: String, _ decision: String?, always: [String: Any]? = nil) {
+        let auto = agents.contains { $0.asks.contains { $0.id == askId && $0.autoReview } }
         if let c = held.removeValue(forKey: askId) {
             var body: [String: Any] = [:]
             if let d = decision { body["decision"] = d }
@@ -406,7 +410,7 @@ final class Store: ObservableObject {
             Server.reply(c, String(data: data, encoding: .utf8) ?? "{}")
         }
         clearAsk(askId, detail: decision == "allow" ? (always != nil ? "always allowed · back to work" : "allowed · back to work")
-                              : decision == "deny" ? "denied" : "asking in %APP%")
+                              : decision == "deny" ? "denied" : auto ? "Codex is deciding" : "asking in %APP%")
     }
 
     /// AskUserQuestion answered in the widget: allow it with the answers filled in (question text → label(s)).
@@ -622,7 +626,7 @@ extension Store {
              "project": a.project, "finished": a.finished,
              "step": a.step.map { "\($0.n)/\($0.total) \($0.label)" } ?? "",
              "helperList": a.helperList.map { "\($0.modelName) \($0.title)" },
-             "asks": a.asks.map { ["text": $0.text, "full": ([$0.text] + $0.code.map(\.text)).joined(separator: "\n"), "questions": $0.questions.count, "suggestions": $0.suggestions.map { suggestionLabel($0, cwd: a.cwd) }] }]
+             "asks": a.asks.map { ["text": $0.text, "full": ([$0.text] + $0.code.map(\.text)).joined(separator: "\n"), "questions": $0.questions.count, "handBack": $0.handBack(a.appName), "suggestions": $0.suggestions.map { suggestionLabel($0, cwd: a.cwd) }] }]
         }
         let data = (try? JSONSerialization.data(withJSONObject: ["agents": list, "held": held.count, "order": shown.map(\.id)])) ?? Data()
         return String(data: data, encoding: .utf8) ?? "{}"
@@ -936,12 +940,12 @@ func askText(_ e: [String: Any]) -> String {
     let input = e["tool_input"] as? [String: Any] ?? [:]
     let tool = e["tool_name"] as? String ?? "tool"
     switch tool {
-    case "Bash": return clip(input["description"] as? String ?? "Run a command", 120)
+    case "Bash": return clip(input["description"] as? String ?? "Run a command", 600)
     case "Edit", "Write", "MultiEdit", "NotebookEdit", "Read":
         let path = rel(input["file_path"] as? String ?? input["notebook_path"] as? String ?? "", e["cwd"] as? String ?? "")
         return "\(tool) · \(clip(path, 200))"
     case "WebFetch": return "Fetch · " + clip(input["url"] as? String ?? "", 200)
-    case "apply_patch": return clip(input["description"] as? String ?? "Edit files", 120)
+    case "apply_patch": return clip(input["description"] as? String ?? "Edit files", 600)
     default: return toolName(e)
     }
 }
@@ -1280,7 +1284,10 @@ struct Row: View {
                 HStack(spacing: 6) {
                     Pill(title: "Allow", filled: true) { store.answer(ask.id, "allow") }
                     Pill(title: "Deny") { store.answer(ask.id, "deny") }
-                    Pill(title: "In " + a.appName) { store.answer(ask.id, nil); store.focus(a) }
+                    Pill(title: ask.handBack(a.appName)) {
+                        store.answer(ask.id, nil)
+                        if !ask.autoReview { store.focus(a) }  // nothing to see in the app when Codex decides
+                    }
                     if a.asks.count > 1 {
                         Text("+\(a.asks.count - 1) more").font(.system(size: 10)).foregroundColor(.white.opacity(0.5))
                     }
@@ -1401,7 +1408,8 @@ struct AskBody: View {
     let ask: Ask
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(ask.text).font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white.opacity(0.9)).lineLimit(2)
+            Text(ask.text).font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)  // the whole question, however long
             if !ask.code.isEmpty {
                 ScrollView(.vertical, showsIndicators: height >= 170) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -1505,7 +1513,7 @@ struct Detail: View {
             if let ask = a.asks.first, !ask.questions.isEmpty {
                 Pill(title: "Answer question", filled: true) { store.openId = nil }
             } else if let ask = a.asks.first {
-                Text(ask.text).font(.system(size: 9.5, design: .monospaced)).foregroundColor(.white.opacity(0.85)).lineLimit(3)
+                Text(ask.text).font(.system(size: 9.5, design: .monospaced)).foregroundColor(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 4) {
                     Pill(title: "Allow", filled: true) { store.answer(ask.id, "allow") }
                     Pill(title: "Deny") { store.answer(ask.id, "deny") }
