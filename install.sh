@@ -4,7 +4,8 @@
 # What it does:
 #   1. builds the widget from source (app/main.swift) and copies it to ~/Applications
 #   2. copies hook.js to ~/.agent-huddle/
-#   3. adds the hooks to ~/.claude/settings.json (your other settings stay as they are; a backup is saved)
+#   3. adds the hooks to ~/.claude/settings.json (your other settings stay as they are; a backup is saved),
+#      and to ~/.codex/hooks.json when the ChatGPT desktop app's ~/.codex folder exists (Codex chats)
 #   4. starts the widget now and at every login (launchd)
 #   5. installs the small VS Code helper, if VS Code's `code` command is available
 set -euo pipefail
@@ -44,6 +45,12 @@ cp "$HERE/hook.js" "$STATE/hook.js"
 
 say "3/5 Adding hooks to ~/.claude/settings.json…"
 "$NODE" "$HERE/hooks.mjs" add "$NODE"
+CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+CODEX_ADDED=""
+if [[ -d "$CODEX_DIR" ]]; then
+  echo "  Codex (ChatGPT app) found: adding its hooks too…"
+  "$NODE" "$HERE/hooks.mjs" add "$NODE" codex && CODEX_ADDED=1
+fi
 
 say "4/5 Starting the widget (and at every login)…"
 mkdir -p "$HOME/Library/LaunchAgents"
@@ -81,4 +88,8 @@ fi
 echo
 say "Done. Agent Huddle is running."
 echo "Start a new Claude Code session (or restart open ones) and a bot appears for it."
+if [[ -n "$CODEX_ADDED" ]]; then
+  echo "Codex chats: quit and reopen the ChatGPT app, open Settings > Hooks and trust the Agent Huddle hooks"
+  echo "(Codex skips hooks until you do; it asks again whenever they change)."
+fi
 echo "Uninstall any time with ./uninstall.sh"

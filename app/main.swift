@@ -98,7 +98,7 @@ struct Helper: Identifiable {
     var model = ""
     var background = false
     var title: String { task.isEmpty ? (type.split(separator: ":").last.map(String.init) ?? "helper") : task }
-    var modelName: String { ["haiku", "sonnet", "opus", "fable"].first { model.contains($0) }?.capitalized ?? "" }
+    var modelName: String { ["haiku", "sonnet", "opus", "fable", "sol", "terra", "luna", "astra"].first { model.contains($0) }?.capitalized ?? "" }
 }
 
 /// One line of the session's own task list (desktop app plan, TodoWrite or TaskCreate).
@@ -106,7 +106,8 @@ struct PlanItem { var text: String; var status: String }
 
 /// "slate-edge" for a chat in that folder; a worktree counts as its repository.
 func projectName(_ cwd: String) -> String {
-    if cwd.isEmpty { return "" }
+    // the ChatGPT app keeps project-less chats in a hidden folder of its own: nothing worth showing
+    if cwd.isEmpty || cwd == "/" || cwd.contains("/.chatgpt-projects/") { return "" }
     var p = cwd
     if let r = p.range(of: "/.claude/worktrees/") { p = String(p[..<r.lowerBound]) }
     return p == NSHomeDirectory() ? "~" : URL(fileURLWithPath: p).lastPathComponent
@@ -127,11 +128,15 @@ struct Agent: Identifiable {
     var panel = false  // VS Code chat panel session (no terminal to type "go" into)
     var desktop = false  // Claude desktop app session (jump = bring the app forward; × just clears the row)
     var appId = ""  // the app the session runs in (Terminal, iTerm, VS Code…), from the hook's environment
+    var codex = false  // a Codex chat in the ChatGPT desktop app (hook.js codex); jump opens its thread
     /// Runs outside VS Code and the desktop app (Terminal, iTerm…): ↗ brings that app forward, × clears the row.
-    var otherApp: Bool { !desktop && !panel && !appId.isEmpty && appId != "com.microsoft.VSCode" }
+    var otherApp: Bool { !desktop && !codex && !panel && !appId.isEmpty && appId != "com.microsoft.VSCode" }
+    /// Desktop apps can't have a chat closed from outside: × just clears the row.
+    var clearOnly: Bool { desktop || codex || otherApp }
     /// Name for the "hand it back" button: "In VS Code", "In Claude app", "In Terminal"…
     var appName: String {
         if desktop { return "Claude app" }
+        if codex { return "ChatGPT app" }
         guard otherApp, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId) else { return "VS Code" }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
@@ -217,6 +222,8 @@ final class Store: ObservableObject {
     func handle(_ e: [String: Any], conn: NWConnection) -> String? {
         guard let sid = e["session_id"] as? String else { return nil }
         let event = e["hook_event_name"] as? String ?? ""
+        // a chat that ended without ever showing up (the ChatGPT app's hidden background chats): nothing to do
+        if event == "SessionEnd", !agents.contains(where: { $0.id == sid }) { return nil }
         let i = index(sid)
         var a = agents[i]
         let before = a.mood
@@ -228,6 +235,9 @@ final class Store: ObservableObject {
         if let p = e["panel"] as? Bool { a.panel = p }
         if let p = e["desktop"] as? Bool { a.desktop = p }
         if let p = e["app_id"] as? String, !p.isEmpty { a.appId = p }
+        if e["app"] as? String == "codex" { a.codex = true }
+        // the app's own chat title (Codex): beats the first words of your prompt, not a slash command's name
+        if let t = e["title"] as? String, !t.isEmpty, a.titleRank <= 1 { a.name = t; a.titleRank = 1; a.named = true }
         if let p = e["transcript_path"] as? String, !p.isEmpty { a.transcript = p }
         if let p = e["cwd"] as? String, !p.isEmpty, a.cwd.isEmpty { a.cwd = p }
 
@@ -253,6 +263,7 @@ final class Store: ObservableObject {
             if e["agent_id"] == nil { a.waiting = false; a.finished = false }
             if a.asks.isEmpty { a.mood = .working }
             a.detail = describe(e)
+            if a.codex, e["tool_name"] as? String == "update_plan" { _ = applyPlan("update_plan", e["tool_input"] as? [String: Any] ?? [:], to: &a) }
         case "PostToolUse", "PostToolUseFailure":
             // the tool ran, so its question was answered in VS Code
             let key = toolKey(e["tool_name"] as? String ?? "", e["tool_input"])
@@ -261,6 +272,11 @@ final class Store: ObservableObject {
         case "SubagentStart":
             var h = Helper(id: e["agent_id"] as? String ?? UUID().uuidString, type: e["agent_type"] as? String ?? "")
             readMeta(&h, transcript: a.transcript)
+            if a.codex {  // Codex has no meta file: hook.js sends the helper's name and task, the event has its model
+                let task = e["agent_task"] as? String ?? "", name = e["agent_name"] as? String ?? ""
+                h.task = [name, task].filter { !$0.isEmpty }.joined(separator: " · ")
+                h.model = e["model"] as? String ?? ""
+            }
             a.helperList.removeAll { $0.id == h.id }
             a.helperList.append(h)
         case "SubagentStop":
@@ -306,6 +322,13 @@ final class Store: ObservableObject {
             } else if a.asks.isEmpty {
                 if before != .idle { finish(&a) } else { a.mood = .idle; a.detail = "done · waiting for you" }
             }
+        case "Interrupt":
+            a.helperList = []
+            a.waiting = false
+            a.finished = false
+            settle(&a, a.asks.map(\.id))
+            a.mood = .idle
+            a.detail = "interrupted · waiting for you"
         case "SessionEnd":
             a.helperList = []
             a.waiting = false
@@ -421,6 +444,7 @@ final class Store: ObservableObject {
     func focus(_ a: Agent) {
         markSeen(a.id)
         if a.desktop { openDesktopChat(a.id); return }
+        if a.codex { openCodexChat(a.id); return }
         if a.otherApp { bringAppForward(a.appId); return }
         // Chat-panel tabs: the helper extension opens the session by id through the Claude extension's
         // own command (reveals its tab, or reopens it), so VS Code never asks "allow extension to open URI?".
@@ -464,12 +488,29 @@ final class Store: ObservableObject {
         NSWorkspace.shared.open([link], withApplicationAt: app, configuration: cfg)
     }
 
+    /// The ChatGPT app's link to one chat. Its thread id is the session id the hooks report.
+    func codexLink(_ sid: String) -> URL? {
+        sid.range(of: #"^[0-9a-fA-F-]{36}$"#, options: .regularExpression) != nil ? URL(string: "codex://threads/" + sid) : nil
+    }
+
+    /// ↗ on a Codex chat: open that chat; if the id looks odd, just bring the app forward.
+    private func openCodexChat(_ sid: String) {
+        let bundle = "com.openai.codex"
+        guard let link = codexLink(sid), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
+            bringAppForward(bundle)
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.open([link], withApplicationAt: app, configuration: cfg)
+    }
+
     /// × on a row: closes the session's tab in VS Code (terminal tab by pid, chat tab by its title, via the
     /// Agent Huddle helper extension). Already-closed sessions just leave the list.
     func close(_ a: Agent) {
         guard let i = agents.firstIndex(where: { $0.id == a.id }) else { return }
         // desktop app chats can't be closed from outside: × just clears the row (it comes back if the chat is used again)
-        if a.desktop || a.otherApp || a.endedAt != nil || a.claudePid == 0 || kill(pid_t(a.claudePid), 0) != 0 {
+        if a.clearOnly || a.endedAt != nil || a.claudePid == 0 || kill(pid_t(a.claudePid), 0) != 0 {
             agents.remove(at: i)
             if openId == a.id { openId = nil }
             return
@@ -548,7 +589,11 @@ extension Store {
     /// {session_id, index (which ask, default 0), decision "allow"/"deny"/"vscode", always (suggestion index),
     ///  answers {question: label}}.
     func testCommand(_ cmd: String, _ body: [String: Any]) -> String {
-        if cmd == "link" { return desktopLink(body["session_id"] as? String ?? "")?.absoluteString ?? "" }
+        if cmd == "link" {
+            let sid = body["session_id"] as? String ?? ""
+            if agents.first(where: { $0.id == sid })?.codex == true { return codexLink(sid)?.absoluteString ?? "" }
+            return desktopLink(sid)?.absoluteString ?? ""
+        }
         if cmd == "answer" {
             guard let sid = body["session_id"] as? String, let a = agents.first(where: { $0.id == sid }) else { return #"{"ok":false,"why":"no agent"}"# }
             let n = body["index"] as? Int ?? 0
@@ -564,7 +609,7 @@ extension Store {
         }
         let list: [[String: Any]] = agents.map { a in
             ["id": a.id, "name": a.name, "seen": a.seen, "mood": "\(a.mood)", "detail": a.detail, "helpers": a.helpers,
-             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid,
+             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex,
              "project": a.project, "finished": a.finished,
              "step": a.step.map { "\($0.n)/\($0.total) \($0.label)" } ?? "",
              "helperList": a.helperList.map { "\($0.modelName) \($0.title)" },
@@ -598,7 +643,7 @@ extension Store {
             }
         }
         for i in agents.indices {
-            guard let path = agents[i].transcript, agents[i].endedAt == nil || openId == agents[i].id,
+            guard !agents[i].codex, let path = agents[i].transcript, agents[i].endedAt == nil || openId == agents[i].id,
                   let fh = FileHandle(forReadingAtPath: path) else { continue }
             defer { try? fh.close() }
             let id = agents[i].id
@@ -703,6 +748,9 @@ func applyPlan(_ tool: String, _ input: [String: Any], to a: inout Agent) -> Boo
             for n in input["done"] as? [Any] ?? [] { set(int(n), "completed") }
             set(int(input["start"]), "in_progress")
         }
+    case "update_plan":  // Codex: {plan: [{step, status}]}, the whole list each time
+        guard let new = items(input["plan"], "step") else { return false }
+        a.plan = new
     case "mcp__ccd_turn__wrap_up":
         for k in a.plan.indices { a.plan[k].status = "completed" }
     case "TodoWrite":
@@ -836,6 +884,13 @@ func mcpName(_ t: String) -> String {
     return tool.isEmpty ? srv : "\(srv) · \(tool)"
 }
 
+/// A shell command as one line: Claude sends a string, Codex a string or a list of words.
+func commandText(_ v: Any?) -> String? {
+    if let s = v as? String { return s }
+    if let w = v as? [String] { return w.joined(separator: " ") }
+    return nil
+}
+
 func clip(_ s: String, _ n: Int) -> String { s.count > n ? String(s.prefix(n - 1)) + "…" : s }
 
 func base(_ path: Any?) -> String { ((path as? String) ?? "").split(separator: "/").last.map(String.init) ?? "a file" }
@@ -850,7 +905,9 @@ func toolName(_ e: [String: Any]) -> String {
 func describe(_ e: [String: Any]) -> String {
     let input = e["tool_input"] as? [String: Any] ?? [:]
     switch e["tool_name"] as? String ?? "" {
-    case "Bash": return clip((input["description"] as? String) ?? (input["command"] as? String) ?? "running a command", 60)
+    case "Bash": return clip((input["description"] as? String) ?? commandText(input["command"]) ?? "running a command", 60)
+    case "apply_patch": return "editing files"
+    case "update_plan": return "planning"
     case "Edit", "Write", "MultiEdit", "NotebookEdit": return "editing \(base(input["file_path"]))"
     case "Read": return "reading \(base(input["file_path"]))"
     case "Grep", "Glob": return "searching files"
@@ -860,6 +917,7 @@ func describe(_ e: [String: Any]) -> String {
     default:
         let t = e["tool_name"] as? String ?? ""
         if t.contains("firecrawl") || t.contains("chrome") { return "browsing the web" }
+        if t.hasPrefix("collaboration") { return "working with helpers" }  // Codex: spawn_agent, wait_agent…
         return "using \(toolName(e))"
     }
 }
@@ -874,6 +932,7 @@ func askText(_ e: [String: Any]) -> String {
         let path = rel(input["file_path"] as? String ?? input["notebook_path"] as? String ?? "", e["cwd"] as? String ?? "")
         return "\(tool) · \(clip(path, 200))"
     case "WebFetch": return "Fetch · " + clip(input["url"] as? String ?? "", 200)
+    case "apply_patch": return clip(input["description"] as? String ?? "Edit files", 120)
     default: return toolName(e)
     }
 }
@@ -883,7 +942,8 @@ func askCode(_ e: [String: Any]) -> [CodeLine] {
     let input = e["tool_input"] as? [String: Any] ?? [:]
     let tool = e["tool_name"] as? String ?? "tool"
     switch tool {
-    case "Bash": return lines("$ " + (input["command"] as? String ?? ""), .cmd, max: 400)
+    case "Bash": return lines("$ " + (commandText(input["command"]) ?? ""), .cmd, max: 400)
+    case "apply_patch": return lines(commandText(input["command"]) ?? "", .plain, max: 400)
     case "Edit", "MultiEdit", "Write": return makeAction("", tool, input, cwd: e["cwd"] as? String ?? "").lead
     case "NotebookEdit": return lines(input["new_source"] as? String ?? "", .add, max: 60)
     case "Read": return []
@@ -1174,7 +1234,12 @@ struct Row: View {
                                 .padding(.horizontal, 4).padding(.vertical, 1).background(Capsule().fill(a.color))
                         }
                     }
-                    if !a.project.isEmpty { ProjectTag(name: a.project) }
+                    if a.codex || !a.project.isEmpty {
+                        HStack(spacing: 4) {
+                            if a.codex { ProjectTag(name: "Codex") }
+                            if !a.project.isEmpty { ProjectTag(name: a.project) }
+                        }
+                    }
                     Text(a.detail).font(.system(size: 11)).foregroundColor(a.finished ? lime : .white.opacity(0.6)).lineLimit(2)
                     if let s = a.step { StepBar(step: s, color: a.color).padding(.top, 3) }
                     if !a.helperList.isEmpty { HelperList(helpers: a.helperList, color: a.color).padding(.top, 2) }
@@ -1187,7 +1252,7 @@ struct Row: View {
                             Text("Close").font(.system(size: 9.5, weight: .bold)).foregroundColor(.white)
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(rgb(0xe5484d)))
                         }
-                        .buttonStyle(.plain).help(a.otherApp || a.desktop ? "Click again to remove it from the list" : "Click again to close this session in VS Code")
+                        .buttonStyle(.plain).help(a.clearOnly ? "Click again to remove it from the list" : "Click again to close this session in VS Code")
                     } else {
                         IconButton(symbol: "xmark") {
                             armed = true

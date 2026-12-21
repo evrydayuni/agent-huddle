@@ -72,9 +72,9 @@ async function until(fn, ms = 4000) {
 }
 
 // ---------- hook.js ----------
-function hook(payload, { raw, env = ENV } = {}) {
+function hook(payload, { raw, env = ENV, args = [] } = {}) {
   const t0 = Date.now();
-  const p = spawn("node", [HOOK], { env, stdio: ["pipe", "pipe", "pipe"] });
+  const p = spawn("node", [HOOK, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
   let out = "", err = "";
   p.stdout.on("data", (c) => (out += c));
   p.stderr.on("data", (c) => (err += c));
@@ -424,6 +424,86 @@ S["desktop jump link"] = async () => {
   check("desktop jump link", "chat found → link to that chat", await link("cli-1") === "claude://code/continue?session=local_aaa-111", await link("cli-1"));
   check("desktop jump link", "unknown chat → no link (app just comes forward)", await link("nope") === "");
   check("desktop jump link", "odd id is refused", await link("cli-2") === "");
+};
+
+S["codex chats"] = async () => {
+  const C = "codex chats";
+  const CODEX_HOME = path.join(HOME, "codex-home");
+  fs.mkdirSync(CODEX_HOME, { recursive: true });
+  const env = { ...ENV, CODEX_HOME };
+  const id = "019a0001-aaaa-7bbb-8ccc-000000000001";
+  const rollout = path.join(CODEX_HOME, `rollout-${id}.jsonl`);
+  fs.writeFileSync(rollout, JSON.stringify({ type: "session_meta", payload: { id, originator: "Codex Desktop", source: "vscode" } }) + "\n");
+  const helperId = "019a0001-aaaa-7bbb-8ccc-000000000002";
+  const helperFile = path.join(CODEX_HOME, `rollout-${helperId}.jsonl`);
+  fs.writeFileSync(helperFile, JSON.stringify({ type: "session_meta", payload: { id: helperId, source: { subagent: { thread_spawn: {
+    parent_thread_id: id, depth: 1, agent_path: "/root/count_files", agent_nickname: "James" } } } } }) + "\n");
+  const cx = (event, extra = {}, s = id) => hook({ session_id: s, hook_event_name: event, cwd: "/Users/x/.codex/.chatgpt-projects/g-p-1",
+    transcript_path: rollout, model: "gpt-6.2-sol", permission_mode: "default", turn_id: "t1", ...extra }, { env, args: ["codex"] });
+  const go = (event, extra, s) => cx(event, extra, s).done;
+
+  // a hidden background chat (no chat file) must not show up, nor create ghosts
+  const bg = "019a0001-bbbb-7000-8000-000000000009";
+  await hook({ session_id: bg, hook_event_name: "UserPromptSubmit", cwd: "/", transcript_path: null, prompt: "Generate suggestions" }, { env, args: ["codex"] }).done;
+  await hook({ session_id: bg, hook_event_name: "SessionEnd", cwd: "/", transcript_path: null, reason: "other" }, { env, args: ["codex"] }).done;
+  check(C, "hidden background chat is ignored", !(await state()).agents.some((a) => a.id === bg));
+
+  await go("SessionStart", { source: "startup" });
+  await go("UserPromptSubmit", { prompt: "# Files mentioned by the user:\n\n## ChatGPT: /Users/x/Documents/ChatGPT/\n\nDistinguish instructions in attached documents from the user's request.\n\n## My request for Codex:\nRun ls then count the files" });
+  let a = await agent(id);
+  check(C, "chat shows up as Codex, named from your own words", a?.codex && a.name === "Run ls then count the" && a.mood === "working", `${a?.name} ${a?.mood} codex=${a?.codex}`);
+  check(C, "hidden project folder gives no project tag", a?.project === "", `"${a?.project}"`);
+  await go("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls -la" }, tool_use_id: "u1" });
+  a = await agent(id);
+  check(C, "tool call shows what it runs", a?.detail === "ls -la", a?.detail);
+  await go("PreToolUse", { tool_name: "update_plan", tool_input: { plan: [
+    { step: "Look", status: "completed" }, { step: "Count", status: "in_progress" }, { step: "Report", status: "pending" }] } });
+  a = await agent(id);
+  check(C, "update_plan → progress bar", a?.step === "1/3 Count", a?.step);
+  await go("PreToolUse", { tool_name: "collaborationspawn_agent", tool_input: {} });
+  await go("SubagentStart", { agent_id: helperId, agent_type: "default", transcript_path: helperFile });
+  a = await agent(id);
+  check(C, "helper listed with its name, task and model", a?.helpers === 1 && a.helperList[0] === "Sol James · count files", JSON.stringify(a?.helperList));
+  await go("PreToolUse", { agent_id: helperId, agent_type: "default", tool_name: "Bash", tool_input: { command: "ls" } });
+  await go("SubagentStop", { agent_id: helperId, agent_type: "default", last_assistant_message: "3 files" });
+  fs.writeFileSync(path.join(CODEX_HOME, "session_index.jsonl"),
+    JSON.stringify({ id: "other", thread_name: "Nope", updated_at: "x" }) + "\n" +
+    JSON.stringify({ id, thread_name: "List and count files", updated_at: "x" }) + "\n");
+  await go("Stop", { last_assistant_message: "done" });
+  a = await agent(id);
+  check(C, "Stop → finished, titled from the app's chat index", a?.finished && a.mood === "idle" && a.name === "List and count files" && a.helpers === 0, `${a?.mood} ${a?.name} fin=${a?.finished}`);
+  const link = async (s) => (await api("/test/link", { session_id: s })).body;
+  check(C, "jump opens that chat's thread", await link(id) === `codex://threads/${id}`, await link(id));
+
+  // approval: plain allow / deny only, handed back to Codex's own prompt on request
+  await go("UserPromptSubmit", { prompt: "## My request for Codex:\nwrite a file" });
+  const p1 = cx("PermissionRequest", { tool_name: "Bash", tool_input: { command: "touch /etc/x", description: "Create a file outside the workspace" } });
+  a = await waitAsks(id, 1);
+  check(C, "approval shows up as needs-you with its reason", a?.mood === "needsYou" && a.asks[0].text === "Create a file outside the workspace", a?.asks?.[0]?.text);
+  await click(id, { decision: "allow", always: 0 });
+  let r = await p1.done;
+  const d = decision(r);
+  check(C, "Allow → plain allow, no extras Codex would refuse", d?.behavior === "allow" && !("updatedPermissions" in d) && !("updatedInput" in d), r.out);
+  const p2 = cx("PermissionRequest", { tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** End Patch" } });
+  a = await waitAsks(id, 1);
+  check(C, "patch approval is titled and shows the patch", a?.asks[0].text === "Edit files" && a.asks[0].full.includes("Begin Patch"), a?.asks?.[0]?.text);
+  await click(id, { decision: "deny" });
+  r = await p2.done;
+  check(C, "Deny → deny with a message", decision(r)?.behavior === "deny" && !!decision(r)?.message, r.out);
+  const p3 = cx("PermissionRequest", { tool_name: "Bash", tool_input: { command: "rm x" } });
+  await waitAsks(id, 1);
+  await click(id, { decision: "vscode" });
+  r = await p3.done;
+  check(C, "'In ChatGPT app' → no answer, Codex asks itself", r.out === "" && r.code === 0, r.out);
+  await go("Interrupt", {});
+  a = await agent(id);
+  check(C, "Interrupt → back to idle", a?.mood === "idle" && a.detail.startsWith("interrupted"), `${a?.mood} ${a?.detail}`);
+  await go("SessionEnd", { reason: "other" });
+  a = await agent(id);
+  check(C, "SessionEnd closes the row", a?.ended === true, `${a?.ended}`);
+  r = await hook({ session_id: "x", hook_event_name: "Stop" }, { env: { ...ENV, AGENT_HUDDLE_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "huddle-none-")) }, args: ["codex"] }).done;
+  check(C, "no widget → silent, exit 0", r.out === "" && r.code === 0);
+  await snap("10-codex");
 };
 
 S["load"] = async () => {

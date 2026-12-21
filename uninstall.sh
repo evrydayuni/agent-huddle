@@ -1,6 +1,6 @@
 #!/bin/bash
 # Removes everything install.sh added: the widget, its login item, its hooks and the VS Code helper.
-# Your other Claude Code settings are left as they are.
+# Your other Claude Code and Codex settings are left as they are.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -17,8 +17,9 @@ echo "removed the widget and its login item"
 
 if command -v node >/dev/null; then
   node "$HERE/hooks.mjs" remove
+  node "$HERE/hooks.mjs" remove codex
 else
-  echo "Node.js not found: remove the entries that run .agent-huddle/hook.js from ~/.claude/settings.json by hand"
+  echo "Node.js not found: remove the entries that run .agent-huddle/hook.js from ~/.claude/settings.json and ~/.codex/hooks.json by hand"
 fi
 
 CODE="$(command -v code || true)"

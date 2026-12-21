@@ -25,7 +25,9 @@ Nothing leaves your Mac: the widget only listens on `127.0.0.1`.
 | ✅ Claude Code in the terminal | Terminal, iTerm and others |
 | ✅ Claude Code in VS Code | chat panel and terminal |
 | ✅ Claude desktop app | the Code tab, "This computer" sessions |
-| ❌ Cloud sessions | they run on Anthropic's servers, so they can't reach a widget on your Mac |
+| ✅ Codex in the ChatGPT desktop app | local Codex chats, tagged **Codex** (see below) |
+| ❌ Cloud sessions | Claude Code cloud sessions and Codex Cloud run on someone else's servers, so they can't reach a widget on your Mac |
+| ❌ Work / Cowork chats | the ChatGPT app's Work tab didn't report to Codex hooks in testing (nor does Cowork on the Claude side) |
 
 **Mac only** (macOS 13 Ventura or newer). Windows and Linux aren't supported. If you'd like to make your own
 version for them, the [How it talks](#how-it-talks) section explains how the pieces connect.
@@ -51,6 +53,8 @@ The installer:
 3. adds its hooks to `~/.claude/settings.json`, leaving your other settings as they are (your original file is saved once as `settings.json.agent-huddle-backup`; running it again never adds duplicates or overwrites that backup)
 4. starts the widget now and at every login
 5. installs the small VS Code helper, if VS Code is installed
+
+**Codex chats (ChatGPT app).** If the app's `~/.codex` folder exists, step 3 also adds the hooks to `~/.codex/hooks.json` (same rules: your other hooks stay, running it again adds no duplicates, a backup of your file is kept once). Codex only runs hooks you have trusted, so after installing, quit and reopen the ChatGPT app, open **Settings → Hooks** and trust the Agent Huddle ones. Codex asks again whenever they change (for example after an update). What works: working / needs you / finished states, the approval card (Allow or Deny; "In ChatGPT app" hands it back to Codex's own prompt), helpers, the progress bar from Codex's plan, the chat's title, and ↗ opening that exact chat (`codex://threads/<id>`). The live view has no step-by-step list for Codex chats, and the approval card has no "always allow" buttons: Codex's hooks don't offer those. Codex's approval hook was only simulated, not tried against a real Codex prompt.
 
 Then **start a Claude Code session** and a bot appears. Sessions that were already open usually show up too; if one doesn't, restart it.
 
@@ -100,8 +104,8 @@ Agent Huddle.app ──request file──▶ ~/.agent-huddle/commands/ ──▶
 | File | What it is |
 |---|---|
 | `app/main.swift` | the widget (SwiftUI, one file) |
-| `hook.js` | the hook Claude Code runs on every event |
-| `hooks.mjs` | adds/removes the hooks in `~/.claude/settings.json` |
+| `hook.js` | the hook Claude Code runs on every event (`hook.js codex` for Codex chats) |
+| `hooks.mjs` | adds/removes the hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` |
 | `install.sh` / `uninstall.sh` / `build.sh` | install, remove, build |
 | `vscode-ext/` | the VS Code helper |
 | `test/sim.mjs` | stress test: fake sessions against a separate copy of the widget |

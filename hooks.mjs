@@ -1,24 +1,45 @@
 #!/usr/bin/env node
-// Adds or removes Agent Huddle's hooks in ~/.claude/settings.json without touching anything else in it.
-//   node hooks.mjs add "<node binary>"   (install.sh)
-//   node hooks.mjs remove                (uninstall.sh)
+// Adds or removes Agent Huddle's hooks in ~/.claude/settings.json (Claude Code) or ~/.codex/hooks.json (the
+// Codex chats in the ChatGPT app) without touching anything else in the file.
+//   node hooks.mjs add "<node binary>" [claude|codex]   (install.sh; default claude)
+//   node hooks.mjs remove [claude|codex]                (uninstall.sh)
 // Our entries are the ones whose command runs .agent-huddle/hook.js, so running it twice never duplicates them.
-// Before the first install, a copy of your original file is saved as settings.json.agent-huddle-backup
+// Before the first install, a copy of your original file is saved as <file>.agent-huddle-backup
 // (never overwritten by a reinstall); uninstall deletes it once the hooks are out.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const FILE = process.env.CLAUDE_SETTINGS || path.join(os.homedir(), ".claude", "settings.json");
 const MARK = ".agent-huddle/hook.js";
 // Every event the widget listens to. PermissionRequest waits for your click, so it gets 10 minutes.
-const EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-                "Notification", "Stop", "SubagentStart", "SubagentStop", "PermissionRequest"];
+// Codex's SessionEnd and Interrupt hooks may take 3 seconds at most.
+const TARGETS = {
+  claude: {
+    file: process.env.CLAUDE_SETTINGS || path.join(os.homedir(), ".claude", "settings.json"),
+    events: ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+             "Notification", "Stop", "SubagentStart", "SubagentStop", "PermissionRequest"],
+    arg: "", matcher: "", short: { SessionEnd: 5 },
+  },
+  codex: {
+    file: process.env.CODEX_HOOKS || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "hooks.json"),
+    events: ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
+             "SubagentStart", "SubagentStop", "Stop", "Interrupt"],
+    arg: " codex", matcher: null, short: { SessionEnd: 3, Interrupt: 3 },
+  },
+};
 
-const [mode, nodeBin = "node"] = process.argv.slice(2);
-if (mode !== "add" && mode !== "remove") {
-  console.error('usage: node hooks.mjs add "<node binary>" | remove');
+const args = process.argv.slice(2);
+const mode = args[0];
+const target = TARGETS[args[mode === "add" ? 2 : 1] ?? "claude"];
+const nodeBin = mode === "add" ? args[1] ?? "node" : "node";
+if ((mode !== "add" && mode !== "remove") || !target) {
+  console.error('usage: node hooks.mjs add "<node binary>" [claude|codex] | remove [claude|codex]');
   process.exit(2);
+}
+const { file: FILE, events: EVENTS } = target;
+if (mode === "remove" && !fs.existsSync(FILE)) {  // nothing to take out (e.g. Codex was never installed): don't create the file
+  console.log(`no ${FILE}; nothing to remove`);
+  process.exit(0);
 }
 
 let settings = {};
@@ -55,16 +76,24 @@ for (const [event, groups] of Object.entries(hooks)) {
 
 if (mode === "add") {
   const q = (s) => `"${s.replace(/(["\\$`])/g, "\\$1")}"`;
-  const command = `${q(nodeBin)} "$HOME/${MARK}"`;
+  const command = `${q(nodeBin)} "$HOME/${MARK}"${target.arg}`;
   for (const event of EVENTS) {
-    (hooks[event] ||= []).push({
-      matcher: "",
-      hooks: [{ type: "command", command, timeout: event === "PermissionRequest" ? 600 : 5 }],
-    });
+    const group = { hooks: [{ type: "command", command,
+                              timeout: event === "PermissionRequest" ? 600 : target.short[event] ?? 5 }] };
+    if (target.matcher !== null) group.matcher = target.matcher;
+    (hooks[event] ||= []).push(group);
   }
 }
 
 if (Object.keys(hooks).length) settings.hooks = hooks; else delete settings.hooks;
+
+// A Codex hooks file that only ever held our hooks goes away with them (Claude's settings.json stays, even if empty).
+if (mode === "remove" && args[1] === "codex" && Object.keys(settings).length === 0) {
+  fs.rmSync(FILE, { force: true });
+  fs.rmSync(`${FILE}.agent-huddle-backup`, { force: true });
+  console.log(`removed ${removed} Agent Huddle hook entr${removed === 1 ? "y" : "ies"} and the empty ${FILE}`);
+  process.exit(0);
+}
 
 fs.mkdirSync(path.dirname(FILE), { recursive: true });
 const BACKUP = `${FILE}.agent-huddle-backup`;

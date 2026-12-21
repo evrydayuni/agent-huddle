@@ -6,6 +6,9 @@
 // PermissionRequest is the one event that waits: the widget holds the request open until you click
 // Allow or Deny, and this script prints that decision. No answer (or widget closed) = print nothing, so
 // Claude falls back to its normal prompt in VS Code.
+//
+// `node hook.js codex` is the same hook for the Codex chats in the ChatGPT desktop app (registered in
+// ~/.codex/hooks.json). Codex sends nearly the same events, so this only tidies them up first (see codexEvent).
 "use strict";
 const fs = require("fs");
 const http = require("http");
@@ -41,6 +44,72 @@ function findClaude() {
   return {};
 }
 
+const CODEX = process.argv[2] === "codex";
+const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+const CODEX_APP = "com.openai.codex";  // the ChatGPT desktop app
+
+// Reads the end of a file (the chat index grows forever; only the newest lines matter).
+function tailOf(file, bytes) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, bytes);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return buf.toString("utf8");
+  } finally { fs.closeSync(fd); }
+}
+
+// The chat's title, from the app's own index (~/.codex/session_index.jsonl). Newest line wins; "" if none yet.
+function codexTitle(sid) {
+  try {
+    const lines = tailOf(path.join(CODEX_HOME, "session_index.jsonl"), 512 * 1024).split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes(sid)) continue;
+      const row = JSON.parse(lines[i]);
+      if (row.id === sid && typeof row.thread_name === "string") return row.thread_name;
+    }
+  } catch {}
+  return "";
+}
+
+// First line of a Codex chat file: which app started it, and for a helper its name ("/root/count_files").
+function codexMeta(file) {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(16384);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      const first = buf.toString("utf8", 0, n).split("\n")[0];
+      return JSON.parse(first).payload || {};
+    } finally { fs.closeSync(fd); }
+  } catch { return {}; }
+}
+
+// Codex → the shape the widget already understands. Returns null for events to drop.
+function codexEvent(data) {
+  const event = data.hook_event_name;
+  // The app also runs hidden background chats (suggestions, titles…): they have no chat file. Drop them,
+  // but let SessionEnd through so a real chat that ends is noticed (the widget ignores ones it never showed).
+  if (!data.transcript_path && event !== "SessionEnd") return null;
+  const out = { ...data, app: "codex" };
+  if (event === "UserPromptSubmit" && typeof data.prompt === "string") {
+    // the app wraps what you typed in "# Files mentioned…" blocks; your own words come after this marker
+    const m = data.prompt.split("## My request for Codex:");
+    if (m.length > 1) out.prompt = m[m.length - 1].trim();
+  }
+  if (event === "SubagentStart") {
+    const spawn = (codexMeta(data.transcript_path).source || {}).subagent?.thread_spawn || {};
+    out.agent_task = String(spawn.agent_path || "").split("/").pop().replace(/_/g, " ");
+    out.agent_name = spawn.agent_nickname || "";
+  }
+  if (event === "Stop" || event === "UserPromptSubmit" || event === "PermissionRequest" || event === "SubagentStop") {
+    const t = codexTitle(data.session_id);
+    if (t) out.title = t;
+  }
+  return out;
+}
+
 function post(server, body, timeout) {
   return new Promise((resolve) => {
     const req = http.request({
@@ -68,9 +137,13 @@ async function main() {
   try { server = JSON.parse(fs.readFileSync(SERVER_JSON, "utf8")); } catch { return; }
 
   const event = data.hook_event_name;
-  const extra = findClaude();
+  if (CODEX) {
+    data = codexEvent(data);
+    if (!data) return;
+  }
+  const extra = CODEX ? { app_id: CODEX_APP } : findClaude();
   // The app the session runs in (com.apple.Terminal, com.googlecode.iterm2, com.microsoft.VSCode…): ↗ brings it forward
-  if (process.env.__CFBundleIdentifier) extra.app_id = process.env.__CFBundleIdentifier;
+  if (!CODEX && process.env.__CFBundleIdentifier) extra.app_id = process.env.__CFBundleIdentifier;
   // Debug log: on while ~/.agent-huddle/log-events exists (touch it / rm it). One line per event, no tool input;
   // the last permission request is kept in full (last-permission.json), readable only by you.
   const logging = fs.existsSync(path.join(HOME_DIR, "log-events"));
@@ -106,10 +179,11 @@ async function main() {
   try { ({ decision, updatedInput, updatedPermissions } = JSON.parse(reply)); } catch { return; }
   if (decision !== "allow" && decision !== "deny") return;
   const out = { behavior: decision };
+  // Codex only accepts a plain allow/deny: updatedInput / updatedPermissions make it refuse the answer.
   // AskUserQuestion answered in the widget: original questions + an `answers` map
-  if (decision === "allow" && updatedInput && typeof updatedInput === "object") out.updatedInput = updatedInput;
+  if (!CODEX && decision === "allow" && updatedInput && typeof updatedInput === "object") out.updatedInput = updatedInput;
   // "Always …" button: one of Claude Code's own permission_suggestions, echoed back ("Yes, and don't ask again")
-  if (decision === "allow" && Array.isArray(updatedPermissions) && updatedPermissions.length) out.updatedPermissions = updatedPermissions;
+  if (!CODEX && decision === "allow" && Array.isArray(updatedPermissions) && updatedPermissions.length) out.updatedPermissions = updatedPermissions;
   if (decision === "deny") out.message = "Denied from the Agent Huddle widget.";
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: "PermissionRequest", decision: out },
