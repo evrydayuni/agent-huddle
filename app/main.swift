@@ -1616,6 +1616,7 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundColor(.white.opacity(0.6))
                 .frame(width: 18, height: 18)
+                .contentShape(Rectangle().inset(by: -3))  // the whole square taps, not just the glyph's strokes
         }
         .buttonStyle(.plain)
     }
