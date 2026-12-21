@@ -264,6 +264,12 @@ final class Store: ObservableObject {
             if a.asks.isEmpty { a.mood = .working }
             a.detail = describe(e)
             if a.codex, e["tool_name"] as? String == "update_plan" { _ = applyPlan("update_plan", e["tool_input"] as? [String: Any] ?? [:], to: &a) }
+            // Codex asks for file or network access through a tool of its own and waits for your click in the app
+            // (no hook can answer it, so: needs you, answer there; PostToolUse puts it back to work)
+            if a.codex, a.asks.isEmpty, ["request_permissions", "request_user_input"].contains(e["tool_name"] as? String ?? "") {
+                a.mood = .needsYou
+                a.detail = "needs permission · answer in \(a.appName)"
+            }
         case "PostToolUse", "PostToolUseFailure":
             // the tool ran, so its question was answered in VS Code
             let key = toolKey(e["tool_name"] as? String ?? "", e["tool_input"])

@@ -475,6 +475,15 @@ S["codex chats"] = async () => {
   const link = async (s) => (await api("/test/link", { session_id: s })).body;
   check(C, "jump opens that chat's thread", await link(id) === `codex://threads/${id}`, await link(id));
 
+  // Codex's own permission tool: needs you until it returns
+  await go("UserPromptSubmit", { prompt: "## My request for Codex:\nwrite to Downloads" });
+  await go("PreToolUse", { tool_name: "request_permissions", tool_input: { permissions: {} }, tool_use_id: "rp1" });
+  a = await agent(id);
+  check(C, "request_permissions → needs you, answer in the ChatGPT app", a?.mood === "needsYou" && a.detail === "needs permission · answer in ChatGPT app", `${a?.mood} ${a?.detail}`);
+  await go("PostToolUse", { tool_name: "request_permissions", tool_input: {}, tool_response: "{}", tool_use_id: "rp1" });
+  a = await agent(id);
+  check(C, "answered → back to work", a?.mood === "working", `${a?.mood} ${a?.detail}`);
+
   // approval: plain allow / deny only, handed back to Codex's own prompt on request
   await go("UserPromptSubmit", { prompt: "## My request for Codex:\nwrite a file" });
   const p1 = cx("PermissionRequest", { tool_name: "Bash", tool_input: { command: "touch /etc/x", description: "Create a file outside the workspace" } });
