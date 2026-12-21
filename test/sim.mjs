@@ -484,6 +484,8 @@ S["codex chats"] = async () => {
   await go("UserPromptSubmit", { prompt: "y", cwd: "/Users/x/Documents/Codex/2026-12-20/create-a-file" }, id3);
   const a3 = await agent(id3);
   check(C, "generated ~/Documents/Codex/<date>/<topic> folder gives no project tag", a3?.seen && a3.project === "", `"${a3?.project}"`);
+  await go("UserPromptSubmit", { prompt: "z", cwd: "/Users/x/work/Codex/2026-12-20/app" }, "019a0002-aaaa-7bbb-8ccc-000000000006");
+  check(C, "only ~/Documents/Codex/<date> is hidden: another Codex folder keeps its tag", (await agent("019a0002-aaaa-7bbb-8ccc-000000000006"))?.project === "app");
   await go("UserPromptSubmit", { prompt: "z", cwd: "/Users/x/work/slate-edge" }, "019a0002-aaaa-7bbb-8ccc-000000000005");
   check(C, "a real project folder still shows its name", (await agent("019a0002-aaaa-7bbb-8ccc-000000000005"))?.project === "slate-edge");
 
@@ -494,6 +496,11 @@ S["codex chats"] = async () => {
   await go("PostToolUse", { tool_name: "request_permissions", tool_input: {}, tool_response: "{}", tool_use_id: "rp1" });
   a = await agent(id);
   check(C, "answered → back to work", a?.mood === "working", `${a?.mood} ${a?.detail}`);
+
+  await go("PreToolUse", { tool_name: "request_user_input", tool_input: {}, tool_use_id: "rq1" });
+  a = await agent(id);
+  check(C, "request_user_input → question wording", a?.mood === "needsYou" && a.detail === "has a question for you in ChatGPT app", `${a?.detail}`);
+  await go("PostToolUse", { tool_name: "request_user_input", tool_input: {}, tool_response: "{}", tool_use_id: "rq1" });
 
   // approval: plain allow / deny only, handed back to Codex's own prompt on request
   await go("UserPromptSubmit", { prompt: "## My request for Codex:\nwrite a file" });

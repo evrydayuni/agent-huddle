@@ -37,6 +37,7 @@ if ((mode !== "add" && mode !== "remove") || !target) {
   process.exit(2);
 }
 const { file: FILE, events: EVENTS } = target;
+const BACKUP_FILE = `${FILE}.agent-huddle-backup`;
 if (mode === "remove" && !fs.existsSync(FILE)) {  // nothing to take out (e.g. Codex was never installed): don't create the file
   console.log(`no ${FILE}; nothing to remove`);
   process.exit(0);
@@ -78,10 +79,9 @@ if (mode === "add") {
   const q = (s) => `"${s.replace(/(["\\$`])/g, "\\$1")}"`;
   const command = `${q(nodeBin)} "$HOME/${MARK}"${target.arg}`;
   for (const event of EVENTS) {
-    const group = { hooks: [{ type: "command", command,
-                              timeout: event === "PermissionRequest" ? 600 : target.short[event] ?? 5 }] };
-    if (target.matcher !== null) group.matcher = target.matcher;
-    (hooks[event] ||= []).push(group);
+    const handler = { type: "command", command, timeout: event === "PermissionRequest" ? 600 : target.short[event] ?? 5 };
+    // Claude's entries keep their old shape (matcher first) so a reinstall shows no reorder in settings.json
+    (hooks[event] ||= []).push(target.matcher === null ? { hooks: [handler] } : { matcher: target.matcher, hooks: [handler] });
   }
 }
 
@@ -89,9 +89,9 @@ if (Object.keys(hooks).length) settings.hooks = hooks; else delete settings.hook
 
 // A Codex hooks file that only ever held our hooks goes away with them (Claude's settings.json stays, even if empty).
 if (mode === "remove" && args[1] === "codex" && Object.keys(settings).length === 0) {
-  fs.rmSync(FILE, { force: true });
-  fs.rmSync(`${FILE}.agent-huddle-backup`, { force: true });
-  console.log(`removed ${removed} Agent Huddle hook entr${removed === 1 ? "y" : "ies"} and the empty ${FILE}`);
+  const kept = fs.existsSync(BACKUP_FILE);  // the file existed before us (even as "{}"): put it back as it was
+  if (kept) fs.renameSync(BACKUP_FILE, FILE); else fs.rmSync(FILE, { force: true });
+  console.log(`removed ${removed} Agent Huddle hook entr${removed === 1 ? "y" : "ies"}${kept ? "; restored your original " : " and the empty "}${FILE}`);
   process.exit(0);
 }
 

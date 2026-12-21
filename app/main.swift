@@ -109,7 +109,7 @@ func projectName(_ cwd: String) -> String {
     // the ChatGPT app keeps project-less chats in a hidden folder of its own: nothing worth showing
     // ...and generated ones named after the chat's topic (~/Documents/Codex/2026-12-20/create-a-file…)
     if cwd.isEmpty || cwd == "/" || cwd.contains("/.chatgpt-projects/") { return "" }
-    if cwd.range(of: #"/Codex/\d{4}-\d{2}-\d{2}/"#, options: .regularExpression) != nil { return "" }
+    if cwd.range(of: #"/Documents/Codex/\d{4}-\d{2}-\d{2}/"#, options: .regularExpression) != nil { return "" }
     var p = cwd
     if let r = p.range(of: "/.claude/worktrees/") { p = String(p[..<r.lowerBound]) }
     return p == NSHomeDirectory() ? "~" : URL(fileURLWithPath: p).lastPathComponent
@@ -224,8 +224,8 @@ final class Store: ObservableObject {
     func handle(_ e: [String: Any], conn: NWConnection) -> String? {
         guard let sid = e["session_id"] as? String else { return nil }
         let event = e["hook_event_name"] as? String ?? ""
-        // a chat that ended without ever showing up (the ChatGPT app's hidden background chats): nothing to do
-        if event == "SessionEnd", !agents.contains(where: { $0.id == sid }) { return nil }
+        // a Codex chat that ended without ever showing up (the ChatGPT app's hidden background chats): nothing to do
+        if event == "SessionEnd", e["app"] as? String == "codex", !agents.contains(where: { $0.id == sid }) { return nil }
         let i = index(sid)
         var a = agents[i]
         let before = a.mood
@@ -240,7 +240,7 @@ final class Store: ObservableObject {
         if e["app"] as? String == "codex" { a.codex = true }
         // the app's own chat title (Codex): beats the first words of your prompt, not a slash command's name
         if let t = e["title"] as? String, !t.isEmpty, a.titleRank <= 1 { a.name = t; a.titleRank = 1; a.named = true }
-        if let p = e["transcript_path"] as? String, !p.isEmpty { a.transcript = p }
+        if let p = e["transcript_path"] as? String, !p.isEmpty, !(a.codex && e["agent_id"] != nil) { a.transcript = p }
         if let p = e["cwd"] as? String, !p.isEmpty, a.cwd.isEmpty { a.cwd = p }
 
         switch event {
@@ -270,7 +270,8 @@ final class Store: ObservableObject {
             // (no hook can answer it, so: needs you, answer there; PostToolUse puts it back to work)
             if a.codex, a.asks.isEmpty, ["request_permissions", "request_user_input"].contains(e["tool_name"] as? String ?? "") {
                 a.mood = .needsYou
-                a.detail = "needs permission · answer in \(a.appName)"
+                a.detail = e["tool_name"] as? String == "request_user_input"
+                    ? "has a question for you in \(a.appName)" : "needs permission · answer in \(a.appName)"
             }
         case "PostToolUse", "PostToolUseFailure":
             // the tool ran, so its question was answered in VS Code
@@ -1494,7 +1495,10 @@ struct Detail: View {
         VStack(alignment: .leading, spacing: 6) {
             Blob(mood: a.mood, color: a.color, seed: a.seed, size: 76).padding(.leading, -4)
             Text(a.name).font(.system(size: 14, weight: .bold)).foregroundColor(.white).lineLimit(2)
-            if !a.project.isEmpty { ProjectTag(name: a.project) }
+            HStack(spacing: 4) {
+                ProjectTag(name: a.codex ? "Codex" : "Claude")
+                if !a.project.isEmpty { ProjectTag(name: a.project) }
+            }
             Text(a.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.55)).lineLimit(2)
             if let s = a.step { StepBar(step: s, color: a.color) }
             if !a.helperList.isEmpty { HelperList(helpers: a.helperList, color: a.color, max: 3) }
