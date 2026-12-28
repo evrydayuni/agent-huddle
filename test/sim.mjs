@@ -548,6 +548,24 @@ S["codex chats"] = async () => {
   await snap("10-codex");
 };
 
+S["background runs"] = async () => {
+  // findClaude reads the process tree, so stand in for `claude` with a link to node under that name
+  const run = async (dir, flag) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const fake = path.join(dir, "claude");
+    fs.symlinkSync(process.execPath, fake);
+    const s = sid("bg");
+    const script = `require("child_process").spawnSync(process.execPath, [${JSON.stringify(HOOK)}], { input: ${JSON.stringify(
+      JSON.stringify(base(s, "UserPromptSubmit", { prompt: "go" })))}, env: process.env })`;
+    execFileSync(fake, ["-e", script, "--", flag], { env: ENV });
+    return agent(s);
+  };
+  const bg = await run(path.join(HOME, "bin"), "-p");
+  check("background runs", "a `claude -p` run is not called a VS Code chat", bg?.headless && !bg.panel, `headless=${bg?.headless} panel=${bg?.panel}`);
+  const vs = await run(path.join(HOME, "extensions", "anthropic.claude-code-1"), "--output-format=stream-json");
+  check("background runs", "the VS Code extension's chat still is", vs?.panel && !vs.headless, `headless=${vs?.headless} panel=${vs?.panel}`);
+};
+
 S["load"] = async () => {
   // 50 agents × a burst of normal events: how long does each hook take, does the widget keep up?
   const ids = Array.from({ length: 50 }, () => sid("load"));

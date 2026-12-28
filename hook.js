@@ -22,6 +22,7 @@ const WAIT_MS = 9.5 * 60 * 1000;  // just under the 600s PermissionRequest hook 
 
 // Walk up the parent processes to the `claude` binary. Terminal tabs run the CLI (~/.local/share/claude/...),
 // the VS Code chat panel runs the extension's native binary with --output-format stream-json.
+// Any other -p / stream-json run is a background one (a script or another chat started it): nowhere to type.
 function findClaude() {
   let pid = process.ppid;
   for (let i = 0; i < 8 && pid > 1; i++) {
@@ -37,7 +38,10 @@ function findClaude() {
     // bare "claude" = typed by hand in a terminal (shows up without its path)
     if (bin === "claude" || /\/claude$/.test(bin) || /\/share\/claude\/versions\//.test(bin) || /\/claude$/.test(exe)) {
       const desktop = /\/Application Support\/Claude\/claude-code\//.test(exe);
-      return { claude_pid: pid, claude_ppid: Number(ppid), panel: !desktop && args.includes("stream-json"), desktop };
+      const extension = /\/extensions\/anthropic\.claude-code/.test(exe);
+      const piped = args.includes("stream-json") || / (-p|--print)( |$)/.test(args);
+      return { claude_pid: pid, claude_ppid: Number(ppid), desktop,
+               panel: !desktop && extension && piped, headless: !desktop && !extension && piped };
     }
     pid = Number(ppid);
   }

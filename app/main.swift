@@ -132,16 +132,17 @@ struct Agent: Identifiable {
     var panel = false  // VS Code chat panel session (no terminal to type "go" into)
     var desktop = false  // Claude desktop app session (jump = bring the app forward; × just clears the row)
     var appId = ""  // the app the session runs in (Terminal, iTerm, VS Code…), from the hook's environment
+    var headless = false  // a background `claude -p` run: no prompt to hand a question back to
     var codex = false  // a Codex chat in the ChatGPT desktop app (hook.js codex); jump opens its thread
     /// Runs outside VS Code and the desktop app (Terminal, iTerm…): ↗ brings that app forward, × clears the row.
-    var otherApp: Bool { !desktop && !codex && !panel && !appId.isEmpty && appId != "com.microsoft.VSCode" }
+    var otherApp: Bool { !desktop && !codex && !panel && !appId.isEmpty && (headless || appId != "com.microsoft.VSCode") }
     /// Desktop apps can't have a chat closed from outside: × just clears the row.
-    var clearOnly: Bool { desktop || codex || otherApp }
+    var clearOnly: Bool { desktop || codex || otherApp || headless }
     /// Name for the "hand it back" button: "In VS Code", "In Claude app", "In Terminal"…
     var appName: String {
         if desktop { return "Claude app" }
         if codex { return "ChatGPT app" }
-        guard otherApp, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId) else { return "VS Code" }
+        guard otherApp, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId) else { return headless ? "the background run" : "VS Code" }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
     var helperList: [Helper] = []
@@ -238,6 +239,7 @@ final class Store: ObservableObject {
         if let p = e["claude_ppid"] as? Int, p > 0 { a.claudePpid = p }
         if let p = e["panel"] as? Bool { a.panel = p }
         if let p = e["desktop"] as? Bool { a.desktop = p }
+        if let p = e["headless"] as? Bool { a.headless = p }
         if let p = e["app_id"] as? String, !p.isEmpty { a.appId = p }
         if e["app"] as? String == "codex" { a.codex = true }
         // the app's own chat title (Codex): beats the first words of your prompt, not a slash command's name
@@ -459,6 +461,7 @@ final class Store: ObservableObject {
         if a.desktop { openDesktopChat(a.id); return }
         if a.codex { openCodexChat(a.id); return }
         if a.otherApp { bringAppForward(a.appId); return }
+        if a.headless { return }
         // Chat-panel tabs: the helper extension opens the session by id through the Claude extension's
         // own command (reveals its tab, or reopens it), so VS Code never asks "allow extension to open URI?".
         if a.panel, a.id.range(of: #"^[0-9a-fA-F-]{36}$"#, options: .regularExpression) != nil {
@@ -622,7 +625,7 @@ extension Store {
         }
         let list: [[String: Any]] = agents.map { a in
             ["id": a.id, "name": a.name, "seen": a.seen, "mood": "\(a.mood)", "detail": a.detail, "helpers": a.helpers,
-             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex,
+             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex, "headless": a.headless,
              "project": a.project, "finished": a.finished,
              "step": a.step.map { "\($0.n)/\($0.total) \($0.label)" } ?? "",
              "helperList": a.helperList.map { "\($0.modelName) \($0.title)" },
@@ -1284,9 +1287,11 @@ struct Row: View {
                 HStack(spacing: 6) {
                     Pill(title: "Allow", filled: true) { store.answer(ask.id, "allow") }
                     Pill(title: "Deny") { store.answer(ask.id, "deny") }
-                    Pill(title: ask.handBack(a.appName)) {
-                        store.answer(ask.id, nil)
-                        if !ask.autoReview { store.focus(a) }  // nothing to see in the app when Codex decides
+                    if !a.headless {
+                        Pill(title: ask.handBack(a.appName)) {
+                            store.answer(ask.id, nil)
+                            if !ask.autoReview { store.focus(a) }  // nothing to see in the app when Codex decides
+                        }
                     }
                     if a.asks.count > 1 {
                         Text("+\(a.asks.count - 1) more").font(.system(size: 10)).foregroundColor(.white.opacity(0.5))
