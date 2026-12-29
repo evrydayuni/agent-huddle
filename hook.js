@@ -90,20 +90,36 @@ function codexMeta(file) {
   } catch { return {}; }
 }
 
-// Who reviews this chat's approvals, from its latest turn settings. "auto_review" = handing a request back
-// never asks you: Codex's own reviewer decides.
-function codexReviewer(file) {
+// The chat's latest turn settings: model, effort, who reviews approvals ("auto_review" = handing a request back
+// never asks you: Codex's own reviewer decides).
+function codexTurn(file) {
   try {
     const lines = tailOf(file, 8 * 1024 * 1024).split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].includes('"turn_context"')) continue;
       try {
         const row = JSON.parse(lines[i]);
-        if (row.type === "turn_context") return row.payload?.approvals_reviewer || "";
+        if (row.type === "turn_context") return row.payload || {};
       } catch {}
     }
   } catch {}
-  return "";
+  return {};
+}
+
+// "gpt-6.2-sol" + "high" → "sol · high"; "gemini-4-neon-high" → "neon · high" (Antigravity puts the effort in the name).
+function modelTag(model, effort) {
+  let name = String(model || "").replace(/^(gpt|gemini)-([\d.]+-)?/, "");
+  const m = name.match(/^(.+)-(minimal|low|medium|high|xhigh)$/);
+  if (m) { name = m[1]; effort = effort || m[2]; }
+  return [name, effort].filter(Boolean).join(" · ");
+}
+
+// Antigravity names the model on each reply in its transcript; "" until the first one.
+function agyModel(file) {
+  try {
+    const found = [...tailOf(file, 512 * 1024).matchAll(/"model":"(gemini-[^"]{1,60})"/g)];
+    return found.length ? found[found.length - 1][1] : "";
+  } catch { return ""; }
 }
 
 // A Codex run started from the command line (`codex exec`): no chat in the app to open. The first line of the
@@ -127,13 +143,17 @@ function codexEvent(data) {
   if (!data.transcript_path && event !== "SessionEnd") return null;
   const out = { ...data, app: "codex" };
   if (data.transcript_path) out.headless = codexBackground(data.transcript_path);
+  if (out.headless && !data.agent_id) {
+    const turn = codexTurn(data.transcript_path);
+    out.model_tag = modelTag(turn.model, turn.effort);
+  }
   if (event === "UserPromptSubmit" && typeof data.prompt === "string") {
     // the app wraps what you typed in "# Files mentioned…" blocks; your own words come after a heading
     // like "## My request:" (or "## My request for Codex:")
     const m = data.prompt.split(/^## My request[^\n]*:[ \t]*$/m);
     if (m.length > 1) out.prompt = m[m.length - 1].trim();
   }
-  if (event === "PermissionRequest") out.auto_review = codexReviewer(data.transcript_path) === "auto_review";
+  if (event === "PermissionRequest") out.auto_review = codexTurn(data.transcript_path).approvals_reviewer === "auto_review";
   if (event === "SubagentStart") {
     const spawn = (codexMeta(data.transcript_path).source || {}).subagent?.thread_spawn || {};
     out.agent_task = String(spawn.agent_path || "").split("/").pop().replace(/_/g, " ");
@@ -156,10 +176,14 @@ function agyEvent(data, event) {
   // A helper runs as a conversation of its own: only its start and finish matter, on the main chat's card.
   if (sid && root && root !== sid) {
     const name = event === "SessionStart" ? "SubagentStart" : event === "Stop" && data.fullyIdle !== false ? "SubagentStop" : "";
-    return name ? { app: "gemini", session_id: root, hook_event_name: name, agent_id: sid } : null;
+    const model = modelTag(agyModel(data.transcriptPath)).split(" · ")[0];
+    const step = name || (model ? "HelperModel" : "");  // the model is only on record after its first reply
+    return step ? { app: "gemini", session_id: root, hook_event_name: step, agent_id: sid, model } : null;
   }
   if (!sid) return null;
   const out = { app: "gemini", session_id: sid, cwd: data.cwd || (data.workspacePaths || [])[0] || "" };
+  const tag = modelTag(agyModel(data.transcriptPath));
+  if (tag) out.model_tag = tag;
   if (event === "PreToolUse") {
     const { name, args = {} } = data.toolCall || {};
     if (name !== "ask_question") { agyReply = JSON.stringify({ decision: "ask" }); return null; }  // never wave a tool through

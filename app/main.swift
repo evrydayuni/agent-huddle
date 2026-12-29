@@ -100,7 +100,8 @@ struct Helper: Identifiable {
     var model = ""
     var background = false
     var title: String { task.isEmpty ? (type.split(separator: ":").last.map(String.init) ?? "helper") : task }
-    var modelName: String { ["haiku", "sonnet", "opus", "fable", "sol", "terra", "luna", "astra"].first { model.contains($0) }?.capitalized ?? "" }
+    // a bare word ("neon") is already a short name from hook.js
+    var modelName: String { ["haiku", "sonnet", "opus", "fable", "sol", "terra", "luna", "astra"].first { model.contains($0) }?.capitalized ?? (model.contains("-") ? "" : model.capitalized) }
 }
 
 /// One line of the session's own task list (desktop app plan, TodoWrite or TaskCreate).
@@ -132,6 +133,7 @@ struct Agent: Identifiable {
     var panel = false  // VS Code chat panel session (no terminal to type "go" into)
     var desktop = false  // Claude desktop app session (jump = bring the app forward; × just clears the row)
     var appId = ""  // the app the session runs in (Terminal, iTerm, VS Code…), from the hook's environment
+    var modelTag = ""  // "sol · high", shown on background Codex and Antigravity cards
     var headless = false  // a background `claude -p` run: no prompt to hand a question back to
     var codex = false  // a Codex chat in the ChatGPT desktop app (hook.js codex); jump opens its thread
     var gemini = false  // Antigravity CLI (hook.js agy): status only, you approve in its terminal
@@ -245,6 +247,7 @@ final class Store: ObservableObject {
         if let p = e["panel"] as? Bool { a.panel = p }
         if let p = e["desktop"] as? Bool { a.desktop = p }
         if let p = e["headless"] as? Bool { a.headless = p }
+        if let p = e["model_tag"] as? String, !p.isEmpty { a.modelTag = p }
         if let p = e["app_id"] as? String, !p.isEmpty { a.appId = p }
         if e["app"] as? String == "codex" { a.codex = true }
         if e["app"] as? String == "gemini" { a.gemini = true; if !a.named { a.name = "Antigravity" } }
@@ -303,6 +306,8 @@ final class Store: ObservableObject {
             if a.gemini && !a.roles.isEmpty { h.task = a.roles.removeFirst() }
             a.helperList.removeAll { $0.id == h.id }
             a.helperList.append(h)
+        case "HelperModel":
+            if let k = a.helperList.firstIndex(where: { $0.id == e["agent_id"] as? String }) { a.helperList[k].model = e["model"] as? String ?? "" }
         case "SubagentStop":
             if let id = e["agent_id"] as? String { a.helperList.removeAll { $0.id == id } }
             else if !a.helperList.isEmpty { a.helperList.removeLast() }
@@ -636,7 +641,7 @@ extension Store {
         }
         let list: [[String: Any]] = agents.map { a in
             ["id": a.id, "name": a.name, "seen": a.seen, "mood": "\(a.mood)", "detail": a.detail, "helpers": a.helpers,
-             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex, "gemini": a.gemini, "canJump": a.canJump, "headless": a.headless,
+             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex, "gemini": a.gemini, "canJump": a.canJump, "headless": a.headless, "modelTag": a.modelTag,
              "project": a.project, "finished": a.finished,
              "step": a.step.map { "\($0.n)/\($0.total) \($0.label)" } ?? "",
              "helperList": a.helperList.map { "\($0.modelName) \($0.title)" },
@@ -1264,6 +1269,7 @@ struct Row: View {
                     HStack(spacing: 4) {  // which assistant it is, then the folder
                         ProjectTag(name: a.assistant)
                         if a.headless { ProjectTag(name: "Background") }
+                        if a.headless && !a.modelTag.isEmpty { ProjectTag(name: a.modelTag) }
                         if !a.project.isEmpty { ProjectTag(name: a.project) }
                     }
                     Text(a.detail).font(.system(size: 11)).foregroundColor(a.finished ? lime : .white.opacity(0.6)).lineLimit(2)
@@ -1523,6 +1529,7 @@ struct Detail: View {
             HStack(spacing: 4) {
                 ProjectTag(name: a.assistant)
                 if a.headless { ProjectTag(name: "Background") }
+                if a.headless && !a.modelTag.isEmpty { ProjectTag(name: a.modelTag) }
                 if !a.project.isEmpty { ProjectTag(name: a.project) }
             }
             Text(a.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.55)).lineLimit(2)

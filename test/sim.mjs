@@ -616,12 +616,24 @@ S["gemini and codex exec"] = async () => {
   check(G, "another tool is never waved through", got?.decision === "ask", JSON.stringify(got));
 
   const file = path.join(HOME, "exec.jsonl");
-  fs.writeFileSync(file, `{"type":"session_meta","payload":{"originator":"codex_exec","instructions":"${"x".repeat(20000)}"}}\n`);
+  fs.writeFileSync(file, `{"type":"session_meta","payload":{"originator":"codex_exec","instructions":"${"x".repeat(20000)}"}}\n{"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"high"}}\n`);
   const c = sid("exec");
   await hook(base(c, "UserPromptSubmit", { prompt: "go", transcript_path: file }), { args: ["codex"] }).done;
   const b = await agent(c);
   check(G, "a `codex exec` run is a background card with no jump", b?.codex && b.headless && !b.canJump, `headless=${b?.headless} canJump=${b?.canJump}`);
+  check(G, "a background Codex card names its model and effort", b?.modelTag === "sol · high", b?.modelTag);
   await snap("gemini-and-exec");
+
+  const tx = path.join(HOME, "agy-transcript.jsonl");
+  fs.writeFileSync(tx, '{"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high"}\n');
+  const p = sid("agymodel"), w = sid("agyworker");
+  const on = (id, event, extra = {}) => hook({ conversationId: id, rootConversationId: p, transcriptPath: tx, ...extra }, { args: ["agy", event] }).done;
+  await on(p, "PreInvocation", { invocationNum: 0 });
+  check(G, "an Antigravity card carries its model and effort", (await agent(p))?.modelTag === "neon · high", (await agent(p))?.modelTag);
+  await on(w, "SessionStart", { transcriptPath: "" });
+  await on(w, "PostToolUse", { toolCall: { name: "read_file", args: {} } });
+  const h2 = (await agent(p))?.helperList;
+  check(G, "an Antigravity helper shows its model", h2?.length === 1 && h2[0].startsWith("Neon"), JSON.stringify(h2));
 };
 
 S["load"] = async () => {
