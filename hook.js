@@ -152,8 +152,13 @@ function codexEvent(data) {
 let agyReply = "{}";  // what agy reads back: "{}" = no opinion
 function agyEvent(data, event) {
   const sid = data.conversationId;
-  // shortcut: helper conversations are dropped, show them as helpers once their events have been seen live
-  if (!sid || (data.rootConversationId && data.rootConversationId !== sid)) return null;
+  const root = data.rootConversationId;
+  // A helper runs as a conversation of its own: only its start and finish matter, on the main chat's card.
+  if (sid && root && root !== sid) {
+    const name = event === "SessionStart" ? "SubagentStart" : event === "Stop" && data.fullyIdle !== false ? "SubagentStop" : "";
+    return name ? { app: "gemini", session_id: root, hook_event_name: name, agent_id: sid } : null;
+  }
+  if (!sid) return null;
   const out = { app: "gemini", session_id: sid, cwd: data.cwd || (data.workspacePaths || [])[0] || "" };
   if (event === "PreToolUse") {
     const { name, args = {} } = data.toolCall || {};
@@ -171,6 +176,11 @@ function agyEvent(data, event) {
   }
   if (event === "PostToolUse") {
     const { name = "", args = {} } = data.toolCall || {};
+    if (name === "update_steps") return null;
+    const plan = taskList(data.artifactDirectoryPath, args.Path);
+    if (plan) return { ...out, hook_event_name: "PreToolUse", tool_name: "update_plan", tool_input: { plan } };
+    // the helper's role is only here, on the main chat's call; its own events don't carry it
+    if (name === "invoke_subagent") return { ...out, hook_event_name: "PreToolUse", tool_name: name, agent_task: String(args.Role || "") };
     const tool = name === "run_command" ? ["Bash", { command: args.CommandLine }]
       : name === "read_file" || name === "view_file" ? ["Read", { file_path: args.Path || args.AbsolutePath }]
       : [name, {}];
@@ -180,6 +190,17 @@ function agyEvent(data, event) {
     return { ...out, hook_event_name: data.terminationReason === "USER_CANCELED" ? "Interrupt" : "Stop" };
   }
   return null;
+}
+
+// The chat's task.md checklist ("- [ ]", "- [/]", "- [x]") as a plan, read after Antigravity wrote it.
+function taskList(dir, file) {
+  if (!dir || !file || path.resolve(file) !== path.join(dir, "task.md")) return null;
+  try {
+    const status = { " ": "pending", "/": "in_progress", x: "completed", X: "completed" };
+    const plan = [...fs.readFileSync(file, "utf8").matchAll(/^- \[([ \/xX])\] +(.+)$/gm)]
+      .map((m) => ({ step: m[2], status: status[m[1]] }));
+    return plan.length ? plan : null;
+  } catch { return null; }
 }
 
 // The agy process above this hook, so the widget notices when you close it.

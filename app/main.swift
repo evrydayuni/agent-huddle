@@ -150,6 +150,7 @@ struct Agent: Identifiable {
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
     var helperList: [Helper] = []
+    var roles: [String] = []  // Antigravity helper roles still waiting for their helper to start
     var helpers: Int { helperList.count }
     var waiting = false  // turn over, background helpers still running
     var finished = false  // finished a turn you haven't looked at yet
@@ -274,7 +275,11 @@ final class Store: ObservableObject {
             if e["agent_id"] == nil { a.waiting = false; a.finished = false }
             if a.asks.isEmpty { a.mood = .working }
             a.detail = describe(e)
-            if a.codex, e["tool_name"] as? String == "update_plan" { _ = applyPlan("update_plan", e["tool_input"] as? [String: Any] ?? [:], to: &a) }
+            if a.gemini, e["tool_name"] as? String == "invoke_subagent", let role = e["agent_task"] as? String {
+                // the role and the helper's start arrive in either order
+                if let k = a.helperList.firstIndex(where: { $0.task.isEmpty }) { a.helperList[k].task = role } else { a.roles.append(role) }
+            }
+            if a.codex || a.gemini, e["tool_name"] as? String == "update_plan" { _ = applyPlan("update_plan", e["tool_input"] as? [String: Any] ?? [:], to: &a) }
             // Codex asks for file or network access through a tool of its own and waits for your click in the app
             // (no hook can answer it, so: needs you, answer there; PostToolUse puts it back to work)
             if a.codex, a.asks.isEmpty, ["request_permissions", "request_user_input"].contains(e["tool_name"] as? String ?? "") {
@@ -295,6 +300,7 @@ final class Store: ObservableObject {
                 h.task = [name, task].filter { !$0.isEmpty }.joined(separator: " · ")
                 h.model = e["model"] as? String ?? ""
             }
+            if a.gemini && !a.roles.isEmpty { h.task = a.roles.removeFirst() }
             a.helperList.removeAll { $0.id == h.id }
             a.helperList.append(h)
         case "SubagentStop":

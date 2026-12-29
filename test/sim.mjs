@@ -582,6 +582,23 @@ S["gemini and codex exec"] = async () => {
   await hook({ conversationId: helper, rootConversationId: s, invocationNum: 0 }, { args: ["agy", "PreInvocation"] }).done;
   check(G, "a helper conversation gets no card of its own", !(await agent(helper)));
 
+  const main = sid("agyplan"), kid = sid("agykid");
+  const dir = path.join(HOME, "brain");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "task.md"), "# Task List\n\n- [x] one\n- [/] two\n- [ ] three\n");
+  const from = (id, event, extra = {}) => hook({ conversationId: id, rootConversationId: main, artifactDirectoryPath: dir, ...extra }, { args: ["agy", event] }).done;
+  await from(main, "PreInvocation", { invocationNum: 0 });
+  await from(main, "PostToolUse", { toolCall: { name: "edit_file", args: { Path: path.join(dir, "task.md") } } });
+  check(G, "task.md drives the progress bar", (await agent(main))?.step === "1/3 two", (await agent(main))?.step);
+  await from(main, "PostToolUse", { toolCall: { name: "invoke_subagent", args: { Role: "File Counter" } } });
+  await from(kid, "SessionStart");
+  let m = await agent(main);
+  check(G, "a helper is listed on the main card with its role", m?.helperList.length === 1 && m.helperList[0].includes("File Counter"), JSON.stringify(m?.helperList));
+  await snap("gemini-progress");
+  await from(kid, "Stop", { fullyIdle: true });
+  m = await agent(main);
+  check(G, "a finished helper leaves the list", m?.helperList.length === 0 && !(await agent(kid)), JSON.stringify(m?.helperList));
+
   const q = sid("agyask");
   const toolCall = { name: "ask_question", args: { questions: [{ question: "Apple or banana?", options: ["Apple", "Banana"], is_multi_select: false }] } };
   const pre = (call) => hook({ conversationId: q, rootConversationId: q, toolCall: call }, { args: ["agy", "PreToolUse"] });
