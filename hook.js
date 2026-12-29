@@ -106,6 +106,19 @@ function codexReviewer(file) {
   return "";
 }
 
+// A Codex run started from the command line (`codex exec`): no chat in the app to open. The first line of the
+// chat file can be longer than we read, so this looks for the field instead of parsing the line.
+function codexBackground(file) {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(4096);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      return /"originator":\s*"codex_exec"/.test(buf.toString("utf8", 0, n));
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+
 // Codex → the shape the widget already understands. Returns null for events to drop.
 function codexEvent(data) {
   const event = data.hook_event_name;
@@ -113,6 +126,7 @@ function codexEvent(data) {
   // but let SessionEnd through so a real chat that ends is noticed (the widget ignores ones it never showed).
   if (!data.transcript_path && event !== "SessionEnd") return null;
   const out = { ...data, app: "codex" };
+  if (data.transcript_path) out.headless = codexBackground(data.transcript_path);
   if (event === "UserPromptSubmit" && typeof data.prompt === "string") {
     // the app wraps what you typed in "# Files mentioned…" blocks; your own words come after a heading
     // like "## My request:" (or "## My request for Codex:")
@@ -130,6 +144,48 @@ function codexEvent(data) {
     if (t) out.title = t;
   }
   return out;
+}
+
+// `node hook.js agy <Event>`: Antigravity CLI (Gemini), registered as a plugin. Status only: it has no event
+// for "asking you", and PreToolUse is left alone on purpose (a hook there that states no decision allows the tool).
+function agyEvent(data, event) {
+  const sid = data.conversationId;
+  // shortcut: helper conversations are dropped, show them as helpers once their events have been seen live
+  if (!sid || (data.rootConversationId && data.rootConversationId !== sid)) return null;
+  const out = { app: "gemini", session_id: sid, cwd: data.cwd || (data.workspacePaths || [])[0] || "" };
+  if (event === "SessionStart") return { ...out, hook_event_name: "SessionStart" };
+  if (event === "PreInvocation") {
+    if (data.invocationNum) return null;  // later model calls in the same turn
+    const prompt = String(data.lastUserInput || "").replace(/<\/?USER_REQUEST>/g, "").trim();
+    return { ...out, hook_event_name: "UserPromptSubmit", prompt };
+  }
+  if (event === "PostToolUse") {
+    const { name = "", args = {} } = data.toolCall || {};
+    const tool = name === "run_command" ? ["Bash", { command: args.CommandLine }]
+      : name === "read_file" || name === "view_file" ? ["Read", { file_path: args.Path || args.AbsolutePath }]
+      : [name, {}];
+    return { ...out, hook_event_name: "PreToolUse", tool_name: tool[0], tool_input: tool[1] };
+  }
+  if (event === "Stop" && data.fullyIdle !== false) {
+    return { ...out, hook_event_name: data.terminationReason === "USER_CANCELED" ? "Interrupt" : "Stop" };
+  }
+  return null;
+}
+
+// The agy process above this hook, so the widget notices when you close it.
+function findAgy() {
+  let pid = process.ppid;
+  for (let i = 0; i < 6 && pid > 1; i++) {
+    let m;
+    try { m = execFileSync("ps", ["-o", "ppid=,args=", "-p", String(pid)], { encoding: "utf8" }).trim().match(/^(\d+)\s+(.*)$/); }
+    catch { return {}; }
+    if (!m) return {};
+    if (/(^|\/)agy$/.test(m[2].split(" ")[0])) {
+      return { claude_pid: pid, claude_ppid: Number(m[1]), headless: / (-p|--print|--prompt)( |=|$)/.test(m[2]) };
+    }
+    pid = Number(m[1]);
+  }
+  return {};
 }
 
 function post(server, body, timeout) {
@@ -151,6 +207,8 @@ function post(server, body, timeout) {
 }
 
 async function main() {
+  const AGY = process.argv[2] === "agy";
+  if (AGY) process.stdout.write("{}");  // agy reads our reply: always "no opinion", widget running or not
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
   let data;
@@ -158,12 +216,16 @@ async function main() {
   let server;
   try { server = JSON.parse(fs.readFileSync(SERVER_JSON, "utf8")); } catch { return; }
 
+  if (AGY) {
+    data = agyEvent(data, process.argv[3]);
+    if (!data) return;
+  }
   const event = data.hook_event_name;
   if (CODEX) {
     data = codexEvent(data);
     if (!data) return;
   }
-  const extra = CODEX ? { app_id: CODEX_APP } : findClaude();
+  const extra = CODEX ? { app_id: CODEX_APP } : AGY ? findAgy() : findClaude();
   // The app the session runs in (com.apple.Terminal, com.googlecode.iterm2, com.microsoft.VSCode…): ↗ brings it forward
   if (!CODEX && process.env.__CFBundleIdentifier) extra.app_id = process.env.__CFBundleIdentifier;
   // Debug log: on while ~/.agent-huddle/log-events exists (touch it / rm it). One line per event, no tool input;

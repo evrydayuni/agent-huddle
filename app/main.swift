@@ -134,6 +134,10 @@ struct Agent: Identifiable {
     var appId = ""  // the app the session runs in (Terminal, iTerm, VS Code…), from the hook's environment
     var headless = false  // a background `claude -p` run: no prompt to hand a question back to
     var codex = false  // a Codex chat in the ChatGPT desktop app (hook.js codex); jump opens its thread
+    var gemini = false  // Antigravity CLI (hook.js agy): status only, you approve in its terminal
+    var assistant: String { codex ? "Codex" : gemini ? "Antigravity" : "Claude" }
+    /// A background run has nothing to open, unless it lives in a terminal we can bring forward.
+    var canJump: Bool { !headless || otherApp }
     /// Runs outside VS Code and the desktop app (Terminal, iTerm…): ↗ brings that app forward, × clears the row.
     var otherApp: Bool { !desktop && !codex && !panel && !appId.isEmpty && (headless || appId != "com.microsoft.VSCode") }
     /// Desktop apps can't have a chat closed from outside: × just clears the row.
@@ -141,7 +145,7 @@ struct Agent: Identifiable {
     /// Name for the "hand it back" button: "In VS Code", "In Claude app", "In Terminal"…
     var appName: String {
         if desktop { return "Claude app" }
-        if codex { return "ChatGPT app" }
+        if codex { return headless ? "the background run" : "ChatGPT app" }
         guard otherApp, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId) else { return headless ? "the background run" : "VS Code" }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
@@ -242,6 +246,7 @@ final class Store: ObservableObject {
         if let p = e["headless"] as? Bool { a.headless = p }
         if let p = e["app_id"] as? String, !p.isEmpty { a.appId = p }
         if e["app"] as? String == "codex" { a.codex = true }
+        if e["app"] as? String == "gemini" { a.gemini = true; if !a.named { a.name = "Antigravity" } }
         // the app's own chat title (Codex): beats the first words of your prompt, not a slash command's name
         if let t = e["title"] as? String, !t.isEmpty, a.titleRank <= 1 { a.name = t; a.titleRank = 1; a.named = true }
         if let p = e["transcript_path"] as? String, !p.isEmpty, !(a.codex && e["agent_id"] != nil) { a.transcript = p }
@@ -458,10 +463,10 @@ final class Store: ObservableObject {
 
     func focus(_ a: Agent) {
         markSeen(a.id)
+        if !a.canJump { return }
         if a.desktop { openDesktopChat(a.id); return }
         if a.codex { openCodexChat(a.id); return }
         if a.otherApp { bringAppForward(a.appId); return }
-        if a.headless { return }
         // Chat-panel tabs: the helper extension opens the session by id through the Claude extension's
         // own command (reveals its tab, or reopens it), so VS Code never asks "allow extension to open URI?".
         if a.panel, a.id.range(of: #"^[0-9a-fA-F-]{36}$"#, options: .regularExpression) != nil {
@@ -625,7 +630,7 @@ extension Store {
         }
         let list: [[String: Any]] = agents.map { a in
             ["id": a.id, "name": a.name, "seen": a.seen, "mood": "\(a.mood)", "detail": a.detail, "helpers": a.helpers,
-             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex, "headless": a.headless,
+             "ended": a.endedAt != nil, "panel": a.panel, "pid": a.claudePid, "codex": a.codex, "gemini": a.gemini, "canJump": a.canJump, "headless": a.headless,
              "project": a.project, "finished": a.finished,
              "step": a.step.map { "\($0.n)/\($0.total) \($0.label)" } ?? "",
              "helperList": a.helperList.map { "\($0.modelName) \($0.title)" },
@@ -1251,7 +1256,8 @@ struct Row: View {
                         }
                     }
                     HStack(spacing: 4) {  // which assistant it is, then the folder
-                        ProjectTag(name: a.codex ? "Codex" : "Claude")
+                        ProjectTag(name: a.assistant)
+                        if a.headless { ProjectTag(name: "Background") }
                         if !a.project.isEmpty { ProjectTag(name: a.project) }
                     }
                     Text(a.detail).font(.system(size: 11)).foregroundColor(a.finished ? lime : .white.opacity(0.6)).lineLimit(2)
@@ -1260,7 +1266,7 @@ struct Row: View {
                 }
                 Spacer(minLength: 0)
                 VStack(spacing: 2) {
-                    IconButton(symbol: "arrow.up.forward.app") { store.focus(a) }.help("Jump to this agent in \(a.appName)")
+                    if a.canJump { IconButton(symbol: "arrow.up.forward.app") { store.focus(a) }.help("Jump to this agent in \(a.appName)") }
                     if armed {
                         Button { armed = false; store.close(a) } label: {
                             Text("Close").font(.system(size: 9.5, weight: .bold)).foregroundColor(.white)
@@ -1509,7 +1515,8 @@ struct Detail: View {
             Blob(mood: a.mood, color: a.color, seed: a.seed, size: 76).padding(.leading, -4)
             Text(a.name).font(.system(size: 14, weight: .bold)).foregroundColor(.white).lineLimit(2)
             HStack(spacing: 4) {
-                ProjectTag(name: a.codex ? "Codex" : "Claude")
+                ProjectTag(name: a.assistant)
+                if a.headless { ProjectTag(name: "Background") }
                 if !a.project.isEmpty { ProjectTag(name: a.project) }
             }
             Text(a.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.55)).lineLimit(2)
@@ -1678,7 +1685,7 @@ struct Root: View {
                 }
             }
             Spacer()
-            if let a = open { IconButton(symbol: "arrow.up.forward.app") { store.focus(a) }.help("Jump to this agent in \(a.appName)") }
+            if let a = open, a.canJump { IconButton(symbol: "arrow.up.forward.app") { store.focus(a) }.help("Jump to this agent in \(a.appName)") }
             IconButton(symbol: store.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") { store.muted.toggle() }
             IconButton(symbol: "chevron.up") { store.collapsed = true }
             IconButton(symbol: "xmark") { NSApp.terminate(nil) }

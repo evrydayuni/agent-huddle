@@ -5,7 +5,8 @@
 #   1. builds the widget from source (app/main.swift) and copies it to ~/Applications
 #   2. copies hook.js to ~/.agent-huddle/
 #   3. adds the hooks to ~/.claude/settings.json (your other settings stay as they are; a backup is saved),
-#      and to ~/.codex/hooks.json when the ChatGPT desktop app's ~/.codex folder exists (Codex chats)
+#      and to ~/.codex/hooks.json when the ChatGPT desktop app's ~/.codex folder exists (Codex chats),
+#      and a small plugin for Antigravity CLI (Gemini) when ~/.gemini/config exists
 #   4. starts the widget now and at every login (launchd)
 #   5. installs the small VS Code helper, if VS Code's `code` command is available
 set -euo pipefail
@@ -50,6 +51,11 @@ CODEX_ADDED=""
 if [[ -d "$CODEX_DIR" ]]; then
   echo "  Codex (ChatGPT app) found: adding its hooks too…"
   "$NODE" "$HERE/hooks.mjs" add "$NODE" codex && CODEX_ADDED=1
+fi
+
+if [[ -d "$HOME/.gemini/config" ]]; then
+  echo "  Antigravity CLI (Gemini) found: adding its plugin too…"
+  "$NODE" "$HERE/hooks.mjs" add "$NODE" agy
 fi
 
 say "4/5 Starting the widget (and at every login)…"

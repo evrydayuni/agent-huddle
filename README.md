@@ -23,6 +23,7 @@ Nothing leaves your Mac: the widget only listens on `127.0.0.1`.
 | | |
 |---|---|
 | ✅ Claude Code in the terminal | Terminal, iTerm and others |
+| ✅ Antigravity (desktop app and `agy` CLI) | status only: working, last tool, finished. You approve in its terminal, and the card can't tell when it is waiting for you |
 | ✅ Claude Code in VS Code | chat panel and terminal |
 | ✅ Claude desktop app | the Code tab, "This computer" sessions |
 | ✅ Codex in the ChatGPT desktop app | local Codex chats, tagged **Codex** (see below) |

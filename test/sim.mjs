@@ -566,6 +566,31 @@ S["background runs"] = async () => {
   check("background runs", "the VS Code extension's chat still is", vs?.panel && !vs.headless, `headless=${vs?.headless} panel=${vs?.panel}`);
 };
 
+S["gemini and codex exec"] = async () => {
+  const G = "gemini";
+  const s = sid("agy");
+  const send = (event, extra = {}) => hook({ conversationId: s, rootConversationId: s, cwd: "/tmp/proj", ...extra }, { args: ["agy", event] }).done;
+  const r = await send("PreInvocation", { invocationNum: 0, lastUserInput: "list the files" });
+  let a = await agent(s);
+  check(G, "a prompt shows a working Gemini card", a?.gemini && a.mood === "working", `mood=${a?.mood}`);
+  check(G, "the hook replies with no decision", r.out.trim() === "{}", r.out);
+  await send("PostToolUse", { toolCall: { name: "run_command", args: { CommandLine: "ls" } } });
+  await send("Stop", { fullyIdle: true, terminationReason: "NO_TOOL_CALL" });
+  a = await agent(s);
+  check(G, "an idle stop finishes the card", a && a.mood !== "working" && a.mood !== "needsYou", `mood=${a?.mood}`);
+  const helper = sid("agyhelper");
+  await hook({ conversationId: helper, rootConversationId: s, invocationNum: 0 }, { args: ["agy", "PreInvocation"] }).done;
+  check(G, "a helper conversation gets no card of its own", !(await agent(helper)));
+
+  const file = path.join(HOME, "exec.jsonl");
+  fs.writeFileSync(file, `{"type":"session_meta","payload":{"originator":"codex_exec","instructions":"${"x".repeat(20000)}"}}\n`);
+  const c = sid("exec");
+  await hook(base(c, "UserPromptSubmit", { prompt: "go", transcript_path: file }), { args: ["codex"] }).done;
+  const b = await agent(c);
+  check(G, "a `codex exec` run is a background card with no jump", b?.codex && b.headless && !b.canJump, `headless=${b?.headless} canJump=${b?.canJump}`);
+  await snap("gemini-and-exec");
+};
+
 S["load"] = async () => {
   // 50 agents × a burst of normal events: how long does each hook take, does the widget keep up?
   const ids = Array.from({ length: 50 }, () => sid("load"));

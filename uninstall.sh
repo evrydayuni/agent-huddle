@@ -18,7 +18,9 @@ echo "removed the widget and its login item"
 if command -v node >/dev/null; then
   node "$HERE/hooks.mjs" remove
   node "$HERE/hooks.mjs" remove codex
+  node "$HERE/hooks.mjs" remove agy
 else
+  rm -rf "$HOME/.gemini/config/plugins/agent-huddle"
   echo "Node.js not found: remove the entries that run .agent-huddle/hook.js from ~/.claude/settings.json and ~/.codex/hooks.json by hand"
 fi
 
