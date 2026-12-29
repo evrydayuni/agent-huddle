@@ -32,7 +32,7 @@ const args = process.argv.slice(2);
 const mode = args[0];
 
 // Antigravity CLI (Gemini) takes hooks from a plugin folder of its own, so there is no file of yours to merge
-// into. No PreToolUse: a hook there that states no decision allows the tool.
+// into. PreToolUse is for ask_question alone: a hook there that states no decision allows the tool.
 if (args[mode === "add" ? 2 : 1] === "agy") {
   const dir = path.join(process.env.AGY_PLUGINS || path.join(os.homedir(), ".gemini", "config", "plugins"), "agent-huddle");
   if (mode === "remove") {
@@ -40,9 +40,10 @@ if (args[mode === "add" ? 2 : 1] === "agy") {
     console.log(`removed ${dir}`);
     process.exit(0);
   }
-  const hook = (event) => ({ type: "command", command: `"${args[1].replace(/(["\\$`])/g, "\\$1")}" "$HOME/${MARK}" agy ${event}`, timeout: 5 });
+  const hook = (event, timeout = 5) => ({ type: "command", command: `"${args[1].replace(/(["\\$`])/g, "\\$1")}" "$HOME/${MARK}" agy ${event}`, timeout });
   const hooks = Object.fromEntries(["SessionStart", "PreInvocation", "Stop"].map((e) => [e, [hook(e)]]));
   hooks.PostToolUse = [{ matcher: "*", hooks: [hook("PostToolUse")] }];
+  hooks.PreToolUse = [{ matcher: "ask_question", hooks: [hook("PreToolUse", 600)] }];  // waits for your click
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "agent-huddle", version: "1.0.0" }, null, 2) + "\n");
   fs.writeFileSync(path.join(dir, "hooks.json"), JSON.stringify({ "agent-huddle": hooks }, null, 2) + "\n");

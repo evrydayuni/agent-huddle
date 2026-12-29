@@ -582,6 +582,22 @@ S["gemini and codex exec"] = async () => {
   await hook({ conversationId: helper, rootConversationId: s, invocationNum: 0 }, { args: ["agy", "PreInvocation"] }).done;
   check(G, "a helper conversation gets no card of its own", !(await agent(helper)));
 
+  const q = sid("agyask");
+  const toolCall = { name: "ask_question", args: { questions: [{ question: "Apple or banana?", options: ["Apple", "Banana"], is_multi_select: false }] } };
+  const pre = (call) => hook({ conversationId: q, rootConversationId: q, toolCall: call }, { args: ["agy", "PreToolUse"] });
+  let h = pre(toolCall);
+  check(G, "a question shows on the card", (await waitAsks(q, 1))?.asks[0].questions === 1);
+  await click(q, { answers: { "Apple or banana?": "Banana" } });
+  let got = (await h.done).json;
+  check(G, "your answer goes back as the reason", got?.decision === "deny" && got.reason.includes("Banana"), JSON.stringify(got));
+  h = pre(toolCall);
+  await waitAsks(q, 1);
+  await click(q, { decision: "vscode" });
+  got = (await h.done).json;
+  check(G, "handing it back leaves the question to Antigravity", got && !got.decision, JSON.stringify(got));
+  got = (await pre({ name: "run_command", args: {} }).done).json;
+  check(G, "another tool is never waved through", got?.decision === "ask", JSON.stringify(got));
+
   const file = path.join(HOME, "exec.jsonl");
   fs.writeFileSync(file, `{"type":"session_meta","payload":{"originator":"codex_exec","instructions":"${"x".repeat(20000)}"}}\n`);
   const c = sid("exec");

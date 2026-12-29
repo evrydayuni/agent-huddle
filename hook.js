@@ -147,12 +147,22 @@ function codexEvent(data) {
 }
 
 // `node hook.js agy <Event>`: Antigravity CLI (Gemini), registered as a plugin. Status only: it has no event
-// for "asking you", and PreToolUse is left alone on purpose (a hook there that states no decision allows the tool).
+// for "asking you for permission". PreToolUse is registered for ask_question only, never for commands or edits
+// (a hook there that states no decision allows the tool).
+let agyReply = "{}";  // what agy reads back: "{}" = no opinion
 function agyEvent(data, event) {
   const sid = data.conversationId;
   // shortcut: helper conversations are dropped, show them as helpers once their events have been seen live
   if (!sid || (data.rootConversationId && data.rootConversationId !== sid)) return null;
   const out = { app: "gemini", session_id: sid, cwd: data.cwd || (data.workspacePaths || [])[0] || "" };
+  if (event === "PreToolUse") {
+    const { name, args = {} } = data.toolCall || {};
+    if (name !== "ask_question") { agyReply = JSON.stringify({ decision: "ask" }); return null; }  // never wave a tool through
+    const questions = (args.questions || []).map((q) => ({ question: q.question, multiSelect: q.is_multi_select === true,
+      options: (q.options || []).map((label) => ({ label })) }));
+    if (!questions.length) return null;
+    return { ...out, hook_event_name: "PermissionRequest", tool_name: "AskUserQuestion", tool_input: { questions } };
+  }
   if (event === "SessionStart") return { ...out, hook_event_name: "SessionStart" };
   if (event === "PreInvocation") {
     if (data.invocationNum) return null;  // later model calls in the same turn
@@ -208,7 +218,6 @@ function post(server, body, timeout) {
 
 async function main() {
   const AGY = process.argv[2] === "agy";
-  if (AGY) process.stdout.write("{}");  // agy reads our reply: always "no opinion", widget running or not
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
   let data;
@@ -262,6 +271,16 @@ async function main() {
   let decision, updatedInput, updatedPermissions;
   try { ({ decision, updatedInput, updatedPermissions } = JSON.parse(reply)); } catch { return; }
   if (decision !== "allow" && decision !== "deny") return;
+  // agy has no way to fill in a tool's result, so the question is refused with your answer as the reason
+  if (AGY) {
+    const answers = updatedInput?.answers;
+    if (answers || decision === "deny") {
+      agyReply = JSON.stringify({ decision: "deny", reason: answers
+        ? `Not an error: the user already answered in the Agent Huddle widget. Answers: ${JSON.stringify(answers)}. Continue with them and do not ask again.`
+        : "The user dismissed this question from the Agent Huddle widget." });
+    }
+    return;
+  }
   const out = { behavior: decision };
   // Codex only accepts a plain allow/deny: updatedInput / updatedPermissions make it refuse the answer.
   // AskUserQuestion answered in the widget: original questions + an `answers` map
@@ -274,4 +293,7 @@ async function main() {
   }));
 }
 
-main().catch(() => {}).finally(() => process.exit(0));
+main().catch(() => {}).finally(() => {
+  if (process.argv[2] === "agy") process.stdout.write(agyReply);
+  process.exit(0);
+});
