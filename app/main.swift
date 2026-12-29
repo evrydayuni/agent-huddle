@@ -1227,6 +1227,25 @@ struct ProjectTag: View {
     }
 }
 
+/// Which assistant and folder; a background run's tags get a row of their own so no word is cut.
+struct AgentTags: View {
+    let a: Agent
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                ProjectTag(name: a.assistant)
+                if !a.project.isEmpty { ProjectTag(name: a.project) }
+            }
+            if a.headless {
+                HStack(spacing: 4) {
+                    ProjectTag(name: "Background")
+                    if !a.modelTag.isEmpty { ProjectTag(name: a.modelTag) }
+                }
+            }
+        }
+    }
+}
+
 struct HelperList: View {
     let helpers: [Helper]
     let color: Color
@@ -1266,12 +1285,7 @@ struct Row: View {
                                 .padding(.horizontal, 4).padding(.vertical, 1).background(Capsule().fill(a.color))
                         }
                     }
-                    HStack(spacing: 4) {  // which assistant it is, then the folder
-                        ProjectTag(name: a.assistant)
-                        if a.headless { ProjectTag(name: "Background") }
-                        if a.headless && !a.modelTag.isEmpty { ProjectTag(name: a.modelTag) }
-                        if !a.project.isEmpty { ProjectTag(name: a.project) }
-                    }
+                    AgentTags(a: a)
                     Text(a.detail).font(.system(size: 11)).foregroundColor(a.finished ? lime : .white.opacity(0.6)).lineLimit(2)
                     if let s = a.step { StepBar(step: s, color: a.color).padding(.top, 3) }
                     if !a.helperList.isEmpty { HelperList(helpers: a.helperList, color: a.color).padding(.top, 2) }
@@ -1526,12 +1540,7 @@ struct Detail: View {
         VStack(alignment: .leading, spacing: 6) {
             Blob(mood: a.mood, color: a.color, seed: a.seed, size: 76).padding(.leading, -4)
             Text(a.name).font(.system(size: 14, weight: .bold)).foregroundColor(.white).lineLimit(2)
-            HStack(spacing: 4) {
-                ProjectTag(name: a.assistant)
-                if a.headless { ProjectTag(name: "Background") }
-                if a.headless && !a.modelTag.isEmpty { ProjectTag(name: a.modelTag) }
-                if !a.project.isEmpty { ProjectTag(name: a.project) }
-            }
+            AgentTags(a: a)
             Text(a.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.55)).lineLimit(2)
             if let s = a.step { StepBar(step: s, color: a.color) }
             if !a.helperList.isEmpty { HelperList(helpers: a.helperList, color: a.color, max: 3) }
