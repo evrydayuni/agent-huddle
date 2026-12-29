@@ -615,6 +615,12 @@ S["gemini and codex exec"] = async () => {
   got = (await pre({ name: "run_command", args: {} }).done).json;
   check(G, "another tool is never waved through", got?.decision === "ask", JSON.stringify(got));
 
+  h = pre(toolCall);
+  await waitAsks(q, 1);
+  await api("/test/close", { session_id: q });
+  got = await Promise.race([h.done, sleep(5000).then(() => null)]);
+  check(G, "removing a card releases its waiting question", got && !got.json.decision && !(await agent(q)), got ? got.out : "still waiting");
+
   const file = path.join(HOME, "exec.jsonl");
   fs.writeFileSync(file, `{"type":"session_meta","payload":{"originator":"codex_exec","instructions":"${"x".repeat(20000)}"}}\n{"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"high"}}\n`);
   const c = sid("exec");

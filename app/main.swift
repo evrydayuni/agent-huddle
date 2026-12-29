@@ -543,6 +543,7 @@ final class Store: ObservableObject {
         guard let i = agents.firstIndex(where: { $0.id == a.id }) else { return }
         // desktop app chats can't be closed from outside: × just clears the row (it comes back if the chat is used again)
         if a.clearOnly || a.endedAt != nil || a.claudePid == 0 || kill(pid_t(a.claudePid), 0) != 0 {
+            for ask in a.asks { answer(ask.id, nil) }  // let the waiting hook go, so the app asks you itself
             agents.remove(at: i)
             if openId == a.id { openId = nil }
             return
@@ -625,6 +626,10 @@ extension Store {
             let sid = body["session_id"] as? String ?? ""
             if agents.first(where: { $0.id == sid })?.codex == true { return codexLink(sid)?.absoluteString ?? "" }
             return desktopLink(sid)?.absoluteString ?? ""
+        }
+        if cmd == "close" {
+            if let a = agents.first(where: { $0.id == body["session_id"] as? String }) { close(a) }
+            return #"{"ok":true}"#
         }
         if cmd == "answer" {
             guard let sid = body["session_id"] as? String, let a = agents.first(where: { $0.id == sid }) else { return #"{"ok":false,"why":"no agent"}"# }
@@ -1049,7 +1054,7 @@ final class Server {
     private func respond(_ c: NWConnection, _ head: String, _ body: Data) {
         let lower = head.lowercased()
         if testMode, lower.hasPrefix("post /test/"), lower.contains("authorization: bearer \(token.lowercased())") {
-            Server.reply(c, store.testCommand(lower.hasPrefix("post /test/answer ") ? "answer" : lower.hasPrefix("post /test/link ") ? "link" : "state",
+            Server.reply(c, store.testCommand(lower.hasPrefix("post /test/answer ") ? "answer" : lower.hasPrefix("post /test/link ") ? "link" : lower.hasPrefix("post /test/close ") ? "close" : "state",
                                               (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]))
             return
         }
